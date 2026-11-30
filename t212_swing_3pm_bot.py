@@ -75,6 +75,7 @@ MAX_POSITION_PCT = float(os.getenv("MAX_POSITION_PCT", "30.0"))          # Max �
 MAX_DAILY_TRADES = int(os.getenv("MAX_DAILY_TRADES", "3"))               # Up to 3 trades per day across UK+US
 MAX_OPEN_EXPOSURE_GBP = float(os.getenv("MAX_OPEN_EXPOSURE_GBP", "950.0"))
 REQUIRE_STOP_LOSS = True
+ALERT_ONLY_MONITOR = os.getenv("ALERT_ONLY_MONITOR", "true").lower() in ("1", "true", "yes")
 
 # Foolproof IG Stake Floors (if IG automation shares this config module)
 IG_MIN_STAKE_UK = float(os.getenv("IG_MIN_STAKE_UK", "1.0"))
@@ -1215,8 +1216,8 @@ def monitor_swing_trades():
             # T212 averagePrice is already in GBP for UK equities (or native currency for US).
             # Use a conservative 3.5% stop below averagePrice and 5.0% target above averagePrice
             # in the instrument's native price units so `curr_price` vs `stop`/`target` are apples-to-apples!
-            fx_now = get_fx_to_gbp() if region == "US" else 1.0
-            entry_gbp_init = round(normalize_to_gbp(avg_price, region, fx_now), 2)
+            # T212 `/equity/portfolio` `averagePrice` is already in GBP (£) on GBP accounts
+            entry_gbp_init = round(normalize_to_gbp(avg_price, region, 1.0), 2)
             stop_dist_gbp = max(entry_gbp_init * 0.035, 0.02)
             stop_gbp_init = round(max(0.01, entry_gbp_init - stop_dist_gbp), 2)
             target_gbp_init = round(entry_gbp_init * 1.05, 2)
@@ -1325,28 +1326,41 @@ def monitor_swing_trades():
                 continue
 
         fx_eff = fx_to_gbp if region == "US" else 1.0
-        raw_entry_gbp = float(pos.get("entry_gbp") or normalize_to_gbp(entry, region, fx_eff))
-        entry_gbp = normalize_to_gbp(raw_entry_gbp, region, 1.0) if region == "UK" else raw_entry_gbp
-        if entry_gbp <= 0:
-            entry_gbp = normalize_to_gbp(entry, region, fx_eff)
+        # If pos has `entry_gbp` and it was previously double-converted (e.g., < 60% of entry * fx_eff for US), repair it once
+        stored_entry_gbp = float(pos.get("entry_gbp") or 0.0)
+        if region == "US" and entry > 0 and stored_entry_gbp > 0 and stored_entry_gbp < (entry * fx_eff * 0.75):
+            entry_gbp = round(entry * fx_eff, 2)
+            pos["entry_gbp"] = entry_gbp
+            pos["stop_gbp"] = round(entry_gbp * 0.965, 2)
+            pos["target_gbp"] = round(entry_gbp * 1.05, 2)
+            dirty = True
+        elif stored_entry_gbp > 0:
+            entry_gbp = normalize_to_gbp(stored_entry_gbp, region, 1.0) if region == "UK" else stored_entry_gbp
+        else:
+            entry_gbp = normalize_to_gbp(entry, region, 1.0)
 
-        raw_stop_gbp = float(pos.get("stop_gbp") or normalize_to_gbp(stop, region, fx_eff, entry_gbp))
-        stop_gbp = normalize_to_gbp(raw_stop_gbp, region, 1.0, entry_gbp) if region == "UK" else raw_stop_gbp
+        if entry_gbp <= 0:
+            entry_gbp = round(entry * fx_eff, 2) if region == "US" else round(entry, 2)
+
+        stop_gbp = float(pos.get("stop_gbp") or 0.0)
+        if region == "UK" and stop_gbp > 0:
+            stop_gbp = normalize_to_gbp(stop_gbp, region, 1.0, entry_gbp)
         if stop_gbp <= 0 or stop_gbp >= entry_gbp:
             stop_gbp = round(entry_gbp * 0.965, 2)
 
-        raw_target_gbp = float(pos.get("target_gbp") or normalize_to_gbp(target, region, fx_eff, entry_gbp))
-        target_gbp = normalize_to_gbp(raw_target_gbp, region, 1.0, entry_gbp) if region == "UK" else raw_target_gbp
+        target_gbp = float(pos.get("target_gbp") or 0.0)
+        if region == "UK" and target_gbp > 0:
+            target_gbp = normalize_to_gbp(target_gbp, region, 1.0, entry_gbp)
         if target_gbp <= entry_gbp:
             target_gbp = round(entry_gbp * 1.05, 2)
 
         df = latest.get(ticker)
         raw_px = _to_float(df["Close"].dropna()) if (df is not None and not df.empty and not df["Close"].dropna().empty) else entry_gbp
         curr_gbp = normalize_to_gbp(raw_px, region, fx_eff, entry_gbp)
-        if entry_gbp > 0 and (curr_gbp > entry_gbp * 3.0 or curr_gbp < entry_gbp * 0.3):
+        if entry_gbp > 0 and (curr_gbp > entry_gbp * 2.5 or curr_gbp < entry_gbp * 0.4):
             curr_gbp = entry_gbp
         curr_price = curr_gbp if region == "UK" else (curr_gbp / fx_eff if fx_eff else curr_gbp)
-        broker_stop_price = stop_gbp if region == "UK" else stop
+        broker_stop_price = stop_gbp if region == "UK" else round(stop_gbp / fx_eff, 2) if fx_eff else stop
 
         heads = fetch_news(ticker, region)
         exit_reason = None
@@ -1384,6 +1398,22 @@ def monitor_swing_trades():
             if last_close_alert:
                 can_close_alert = ((now_utc - datetime.fromisoformat(last_close_alert)).total_seconds() / 3600.0) >= 2.0
 
+            pnl_gbp = (curr_gbp - entry_gbp) * qty
+            if ALERT_ONLY_MONITOR:
+                print(f"⚠️ [ALERT_ONLY_MONITOR] {ticker}: {exit_reason} | Est P&L: £{pnl_gbp:+.2f} (no automated market sell placed)")
+                if can_close_alert:
+                    post_discord(
+                        "T212 Swing Risk Guard",
+                        (
+                            f"⚠️ **Swing Risk Alert (Alert-Only Mode)**: `{ticker}` (`{qty}` sh)\n"
+                            f"• **Reason:** {exit_reason}\n"
+                            f"• **Est P&L:** `£{pnl_gbp:+.2f}` | *Broker stop/manual review active — no auto-sell placed*"
+                        ),
+                    )
+                    pos["close_alert_ts"] = now_utc.isoformat()
+                    dirty = True
+                continue
+
             sell_succeeded = False
             try:
                 if stop_order_id:
@@ -1394,7 +1424,6 @@ def monitor_swing_trades():
             except Exception as e:
                 print(f"⚠️ Exit execution warning for {ticker}: {e!r}")
 
-            pnl_gbp = (curr_gbp - entry_gbp) * qty
             print(f"🔒 Closed {ticker}: {exit_reason} | Est P&L: £{pnl_gbp:+.2f}")
             if sell_succeeded:
                 to_close.append((ticker, exit_reason))
