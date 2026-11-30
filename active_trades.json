@@ -2,7 +2,7 @@
     "date": "2026-11-30",
     "counts": {
         "UK": 3,
-        "US": 0
+        "US": 3
     },
     "active_orders": {
         "KA.D.ANTO.DAILY.IP": {
@@ -31,6 +31,33 @@
             "stopLevel": 1164.0,
             "limitLevel": 1235.3,
             "timestamp": "2026-11-30T09:54:00.657335"
+        },
+        "UD.D.SNDKUS.DAILY.IP": {
+            "dealReference": "MWDW9ZFPQTQTYSX",
+            "ticker": "SNDK",
+            "region": "US",
+            "side": "SHORT",
+            "stopLevel": 9375.2,
+            "limitLevel": 7827.8,
+            "timestamp": "2026-11-30T15:50:17.104919"
+        },
+        "UA.D.BRKR.DAILY.IP": {
+            "dealReference": "4DV89RDK83YTYSX",
+            "ticker": "BRKR",
+            "region": "US",
+            "side": "LONG",
+            "stopLevel": 5844.4,
+            "limitLevel": 6312.7,
+            "timestamp": "2026-11-30T15:50:19.647149"
+        },
+        "UD.D.VICRUS.DAILY.IP": {
+            "dealReference": "FWE3B5E6WQ8TYSX",
+            "ticker": "VICR",
+            "region": "US",
+            "side": "SHORT",
+            "stopLevel": 14141.0,
+            "limitLevel": 12237.5,
+            "timestamp": "2026-11-30T15:50:21.771027"
         }
     },
     "risk_alerts": {}
