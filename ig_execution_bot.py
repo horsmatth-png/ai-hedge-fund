@@ -422,7 +422,8 @@ def build_spread_bet_plan(c: dict, cfg: dict, region: str) -> dict:
     sl_pts_level = price_pts - sign * risk_pts
     tp_pts_level = price_pts + sign * 2.0 * risk_pts
 
-    stake = 0.24 if region == "US" else 5.0
+    uk_stake = float(os.getenv("UK_STAKE_GBP_PER_PT", "1.0"))
+    stake = 0.24 if region == "US" else uk_stake
 
     return {
         "entry_lo": round(entry_lo_pts, 1),
