@@ -1,1 +1,37 @@
-
+{
+    "date": "2026-12-01",
+    "counts": {
+        "UK": 3,
+        "US": 0
+    },
+    "active_orders": {
+        "KA.D.TSCO.DAILY.IP": {
+            "dealReference": "LCMWB64W96UTYSX",
+            "ticker": "TSCO.L",
+            "region": "UK",
+            "side": "LONG",
+            "stopLevel": 527.7,
+            "limitLevel": 560.0,
+            "timestamp": "2026-12-01T08:47:27.429033"
+        },
+        "KA.D.SSE.DAILY.IP": {
+            "dealReference": "232K89U3NXYTYSX",
+            "ticker": "SSE.L",
+            "region": "UK",
+            "side": "LONG",
+            "stopLevel": 2605.1,
+            "limitLevel": 2764.6,
+            "timestamp": "2026-12-01T08:47:31.311475"
+        },
+        "KA.D.COCHLN.DAILY.IP": {
+            "dealReference": "MLPLAE36N7CTYSX",
+            "ticker": "CCH.L",
+            "region": "UK",
+            "side": "LONG",
+            "stopLevel": 4237.2,
+            "limitLevel": 4496.6,
+            "timestamp": "2026-12-01T08:47:34.492354"
+        }
+    },
+    "risk_alerts": {}
+}
