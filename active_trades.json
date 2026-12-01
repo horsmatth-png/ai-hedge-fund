@@ -2,7 +2,7 @@
     "date": "2026-12-01",
     "counts": {
         "UK": 3,
-        "US": 0
+        "US": 3
     },
     "active_orders": {
         "KA.D.TSCO.DAILY.IP": {
@@ -31,6 +31,33 @@
             "stopLevel": 4237.2,
             "limitLevel": 4496.6,
             "timestamp": "2026-12-01T08:47:34.492354"
+        },
+        "UC.D.MRVL.DAILY.IP": {
+            "dealReference": "9BGJRV6QZN4TYSX",
+            "ticker": "MRVL",
+            "region": "US",
+            "side": "LONG",
+            "stopLevel": 14713.9,
+            "limitLevel": 16454.8,
+            "timestamp": "2026-12-01T18:39:14.945467"
+        },
+        "UD.D.VICRUS.DAILY.IP": {
+            "dealReference": "RJET82NUK6GTYSX",
+            "ticker": "VICR",
+            "region": "US",
+            "side": "SHORT",
+            "stopLevel": 15352.0,
+            "limitLevel": 13536.1,
+            "timestamp": "2026-12-01T18:39:17.010071"
+        },
+        "UA.D.ARWRUS.DAILY.IP": {
+            "dealReference": "GNRNNCTMAYTYSX",
+            "ticker": "ARWR",
+            "region": "US",
+            "side": "LONG",
+            "stopLevel": 5312.8,
+            "limitLevel": 5654.2,
+            "timestamp": "2026-12-01T18:39:18.940903"
         }
     },
     "risk_alerts": {}
