@@ -2,7 +2,6 @@ import os
 import re
 import json
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -18,25 +17,27 @@ load_dotenv()
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY") or os.getenv("FINNHUB_KEY")
 
 IG_USERNAME = os.getenv("IG_USERNAME")
 IG_PASSWORD = os.getenv("IG_PASSWORD")
 IG_API_KEY = os.getenv("IG_API_KEY")
 IG_ACC_TYPE = os.getenv("IG_ACC_TYPE", "DEMO")
 IG_CFD_ACC_NUMBER = os.getenv("IG_CFD_ACC_NUMBER") or os.getenv("IG_ACC_NUMBER")
-IG_DRY_RUN = os.getenv("IG_DRY_RUN", "false").lower() in ("1", "true", "yes")
 
-# Risk & State Config (Aligned with Oct-Nov 2026 audit: hard premium cap, no naked shorts)
+# Risk & Scanner Config
 STATE_FILE = "ig_options_state.json"
 MAX_DAILY_OPTION_TRADES = int(os.getenv("IG_MAX_DAILY_OPTION_TRADES", "3"))
 MAX_PREMIUM_PER_TRADE_GBP = float(os.getenv("IG_MAX_PREMIUM_PER_TRADE_GBP", "60.0"))
 MAX_DAILY_LOSS_GBP = float(os.getenv("IG_MAX_DAILY_LOSS_GBP", "175.0"))
 MAX_TICKER_LOSSES = int(os.getenv("IG_MAX_TICKER_LOSSES", "2"))
 TICKER_COOLDOWN_DAYS = int(os.getenv("IG_TICKER_COOLDOWN_DAYS", "7"))
+MIN_MOVE_ATR = float(os.getenv("IG_MIN_MOVE_ATR", "0.25"))
+DISCORD_SCAN_HEARTBEAT = os.getenv("IG_DISCORD_SCAN_HEARTBEAT", "true").lower() in ("1", "true", "yes")
 
+# Active Groq Free-Tier Models (2026): openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_FREE_MODELS = [GROQ_MODEL, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 
 UA = {"User-Agent": "Mozilla/5.0 (compatible; ig-weekly-options-bot/1.0)"}
 
@@ -160,13 +161,16 @@ def save_state(state: dict):
 
 def post_discord(username: str, content: str):
     if not DISCORD_WEBHOOK_URL:
+        print("⚠️ DISCORD_WEBHOOK_URL not set; skipping Discord post.")
         return
     try:
-        requests.post(
+        r = requests.post(
             DISCORD_WEBHOOK_URL,
             json={"username": username, "content": content},
             timeout=10,
         )
+        if r.status_code >= 300:
+            print(f"⚠️ Discord webhook returned HTTP {r.status_code}: {r.text[:200]}")
     except Exception as e:
         print(f"Discord warning: {e!r}")
 
@@ -196,11 +200,10 @@ def _record_loss(state: dict, key: str, pl_gbp: float):
 
 
 # ==============================================================================
-# 1. FREE IMPLIED VOLATILITY & IV RANK ENGINE (yfinance Vol Indices + Option Chains)
+# 1. FREE IMPLIED VOLATILITY & IV RANK ENGINE
 # ==============================================================================
 
 def compute_iv_metrics(proxy_ticker: str, iv_ticker: str) -> dict:
-    """\n    Computes current Implied Volatility and 1-year IV Rank (0-100) using free\n    CBOE volatility indices (^VIX, ^VXN, ^GVZ, ^OVX) plus live ATM option chain IV\n    from the liquid ETF proxy (SPY, QQQ, GLD, USO, FXE, FXB, EWU).\n    """
     iv_now = None
     iv_rank = 50.0
     chain_atm_iv = None
@@ -225,7 +228,6 @@ def compute_iv_metrics(proxy_ticker: str, iv_ticker: str) -> dict:
         if exps:
             hist = tk.history(period="2d")
             spot = float(hist["Close"].iloc[-1]) if not hist.empty else 0.0
-            # Pick nearest expiry 3-10 days out for weekly IV read
             target_exp = exps[0]
             today_dt = datetime.now(timezone.utc).date()
             for exp_str in exps:
@@ -262,17 +264,12 @@ def compute_iv_metrics(proxy_ticker: str, iv_ticker: str) -> dict:
 
 # ==============================================================================
 # 2. FREE DARK POOL & OFF-EXCHANGE INSTITUTIONAL FLOW ENGINE
-#    Combines:
-#    - Free FINRA OTC/ATS weekly non-ATS/ATS off-exchange volume feed (when reachable)
-#    - Free Intraday Dark Pool Proxy (DPX): 5m block-volume bursts, Chaikin Money Flow
-#      accumulation/distribution, and VWAP institutional order-flow delta on ETF proxies.
 # ==============================================================================
 
 _FINRA_CACHE = {}
 
 
 def fetch_free_finra_otc_ratio(symbol: str) -> dict:
-    """\n    Queries FINRA's public OTC Transparency API (free, no key required) for recent\n    off-exchange (ATS + Non-ATS) weekly share volume on liquid ETFs (SPY, QQQ, GLD, USO).\n    Falls back gracefully if FINRA endpoint is unavailable or symbol is unlisted.\n    """
     sym = symbol.upper()
     if sym in _FINRA_CACHE:
         return _FINRA_CACHE[sym]
@@ -303,7 +300,6 @@ def fetch_free_finra_otc_ratio(symbol: str) -> dict:
 
 
 def compute_dark_pool_flow(proxy_ticker: str) -> dict:
-    """\n    Free Dark Pool & Institutional Block Flow Analyzer:\n    1) Intraday 5m Block Print Proxy: detects high-volume 5m bars (>= 2.2x rolling median volume)\n       and measures net buying vs selling absorption at VWAP.\n    2) 20-day Chaikin Money Flow (CMF) for multi-day institutional accumulation/distribution.\n    3) Free FINRA OTC weekly off-exchange print check.\n    """
     finra = fetch_free_finra_otc_ratio(proxy_ticker)
     dpx_score = 0.0
     block_bias = "NEUTRAL"
@@ -319,13 +315,12 @@ def compute_dark_pool_flow(proxy_ticker: str) -> dict:
             d5 = d5.dropna(subset=["Open", "High", "Low", "Close", "Volume"])
             if len(d5) >= 30:
                 med_vol = float(d5["Volume"].rolling(30, min_periods=10).median().iloc[-1])
-                recent = d5.tail(36)  # Last ~3 hours of regular trading
+                recent = d5.tail(36)
                 for _, row in recent.iterrows():
                     v = float(row["Volume"])
                     if med_vol > 0 and v >= med_vol * 2.2:
                         block_count += 1
                         bar_range = max(float(row["High"] - row["Low"]), 1e-6)
-                        # Close position within bar range (-1 to +1) weighted by relative block size
                         close_loc = (((float(row["Close"]) - float(row["Low"])) - (float(row["High"]) - float(row["Close"]))) / bar_range)
                         net_block_delta += close_loc * (v / med_vol)
 
@@ -379,15 +374,18 @@ def fetch_macro_headlines(query: str) -> list:
     return headlines[:5]
 
 
-def analyze_market_setup(mkt: dict) -> dict | None:
-    """\n    Evaluates whether a major index, commodity (Gold/Oil), or FX pair has:\n    1) A genuine directional breakout / catalyst move (ATR-normalized move + VWAP/EMA alignment),\n    2) Confirming Dark Pool / Off-Exchange institutional flow, and\n    3) Favorable Implied Volatility pricing for buying weekly Calls or Puts.\n    """
+def analyze_market_setup(mkt: dict, scan_log: list) -> dict | None:
     spot_sym = mkt["yf_spot"]
     proxy_sym = mkt["yf_proxy"]
+    key = mkt["key"]
 
     try:
         dd = yf.download(spot_sym, period="3mo", interval="1d", progress=False, auto_adjust=False)
         d15 = yf.download(spot_sym, period="7d", interval="15m", progress=False, auto_adjust=False)
         if dd is None or dd.empty or d15 is None or d15.empty:
+            msg = f"  • {key} ({spot_sym}): missing yfinance data"
+            print(msg)
+            scan_log.append(msg)
             return None
         if isinstance(dd.columns, pd.MultiIndex):
             dd.columns = dd.columns.get_level_values(0)
@@ -397,10 +395,16 @@ def analyze_market_setup(mkt: dict) -> dict | None:
         dd = dd.dropna(subset=["High", "Low", "Close"])
         d15 = d15.dropna(subset=["High", "Low", "Close"])
         if len(dd) < 25 or len(d15) < 20:
+            msg = f"  • {key}: insufficient bars (1d={len(dd)}, 15m={len(d15)})"
+            print(msg)
+            scan_log.append(msg)
             return None
 
         spot = float(d15["Close"].iloc[-1])
-        prev_close = float(dd["Close"].iloc[-2])
+        today_utc = datetime.now(timezone.utc).date()
+        last_d_date = dd.index[-1].date()
+        prev_close = float(dd["Close"].iloc[-2]) if last_d_date == today_utc else float(dd["Close"].iloc[-1])
+
         pc = dd["Close"].shift(1)
         tr = pd.concat([dd["High"] - dd["Low"], (dd["High"] - pc).abs(), (dd["Low"] - pc).abs()], axis=1).max(axis=1)
         atr_14 = float(tr.rolling(14).mean().iloc[-1])
@@ -413,28 +417,38 @@ def analyze_market_setup(mkt: dict) -> dict | None:
         ema50_15m = float(d15["Close"].ewm(span=50, adjust=False).mean().iloc[-1])
         sma20_d = float(dd["Close"].rolling(20).mean().iloc[-1])
 
-        # Require a meaningful major-market move (>= 0.45 ATR) so we don't buy options in dead chop
-        if abs(move_atr) < 0.45:
+        if abs(move_atr) < MIN_MOVE_ATR:
+            msg = f"  • {key}: move {move_atr:+.2f}x ATR < threshold {MIN_MOVE_ATR}x (spot={spot:.4g}, prev={prev_close:.4g})"
+            print(msg)
+            scan_log.append(msg)
             return None
 
-        if move_atr >= 0.45 and spot > ema20_15m and ema20_15m >= ema50_15m * 0.998:
+        if move_atr >= MIN_MOVE_ATR and spot > ema20_15m and ema20_15m >= ema50_15m * 0.998:
             option_type = "CALL"
-        elif move_atr <= -0.45 and spot < ema20_15m and ema20_15m <= ema50_15m * 1.002:
+        elif move_atr <= -MIN_MOVE_ATR and spot < ema20_15m and ema20_15m <= ema50_15m * 1.002:
             option_type = "PUT"
         else:
+            msg = f"  • {key}: move {move_atr:+.2f}x ATR failed 15m EMA20/50 trend filter (spot={spot:.4g}, ema20={ema20_15m:.4g}, ema50={ema50_15m:.4g})"
+            print(msg)
+            scan_log.append(msg)
             return None
 
         iv_meta = compute_iv_metrics(proxy_sym, mkt["yf_iv"])
         dp_meta = compute_dark_pool_flow(proxy_sym)
         headlines = fetch_macro_headlines(mkt["news_query"])
 
-        # Require Dark Pool flow NOT to contradict option direction
         if option_type == "CALL" and dp_meta["block_bias"] == "BEARISH_DISTRIBUTION":
+            msg = f"  • {key} CALL: blocked by Dark Pool {dp_meta['block_bias']} (DPX={dp_meta['dpx_score']})"
+            print(msg)
+            scan_log.append(msg)
             return None
         if option_type == "PUT" and dp_meta["block_bias"] == "BULLISH_ACCUMULATION":
+            msg = f"  • {key} PUT: blocked by Dark Pool {dp_meta['block_bias']} (DPX={dp_meta['dpx_score']})"
+            print(msg)
+            scan_log.append(msg)
             return None
 
-        score = min(abs(move_atr) * 28.0, 45.0)
+        score = min(abs(move_atr) * 32.0, 45.0)
         if (option_type == "CALL" and spot > sma20_d) or (option_type == "PUT" and spot < sma20_d):
             score += 15.0
         if (option_type == "CALL" and dp_meta["block_bias"] == "BULLISH_ACCUMULATION") or (
@@ -448,6 +462,13 @@ def analyze_market_setup(mkt: dict) -> dict | None:
         if headlines:
             score += 5.0
 
+        msg = (
+            f"  ✅ {key} {option_type}: QUALIFIED (score={score:.1f}, move={move_atr:+.2f}x ATR, "
+            f"IV_Rank={iv_meta['iv_rank']}, DPX={dp_meta['dpx_score']} [{dp_meta['block_bias']}])"
+        )
+        print(msg)
+        scan_log.append(msg)
+
         return {
             "key": mkt["key"],
             "name": mkt["name"],
@@ -457,31 +478,33 @@ def analyze_market_setup(mkt: dict) -> dict | None:
             "spot": round(spot, 4 if spot < 10 else 2),
             "move_atr": round(move_atr, 2),
             "atr_14": round(atr_14, 4 if atr_14 < 1 else 2),
-            "option_type": option_type,  # CALL or PUT (always BUY to open)
+            "option_type": option_type,
             "score": round(score, 1),
             "iv": iv_meta,
             "dark_pool": dp_meta,
             "headlines": headlines,
         }
     except Exception as e:
-        print(f"Setup scan error ({mkt['key']}): {e!r}")
+        msg = f"  • {key}: scan error {e!r}"
+        print(msg)
+        scan_log.append(msg)
         return None
 
 
-def _call_ai(prompt: str, max_tokens: int = 260) -> str:
+def _call_ai(prompt: str, max_tokens: int = 200) -> str:
+    # 1) Groq Free Tier (2026 active models: openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b)
     if GROQ_API_KEY:
         try:
             from groq import Groq
             client = Groq(api_key=GROQ_API_KEY)
-            models_to_try = [GROQ_MODEL, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
-            seen_models = set()
-            for m in models_to_try:
-                if not m or m in seen_models:
+            seen = set()
+            for model_id in GROQ_FREE_MODELS:
+                if not model_id or model_id in seen:
                     continue
-                seen_models.add(m)
+                seen.add(model_id)
                 try:
                     out = client.chat.completions.create(
-                        model=m,
+                        model=model_id,
                         messages=[{"role": "user", "content": prompt}],
                         temperature=0.2,
                         max_tokens=max_tokens,
@@ -490,9 +513,11 @@ def _call_ai(prompt: str, max_tokens: int = 260) -> str:
                     if txt:
                         return txt
                 except Exception as inner_e:
-                    print(f"Groq model ({m}) warning: {inner_e!r}")
+                    print(f"Groq ({model_id}) skipped: {type(inner_e).__name__}")
         except Exception as e:
-            print(f"Groq warning: {e!r}")
+            print(f"Groq init warning: {type(e).__name__}")
+
+    # 2) Gemini fallback (only if Groq fails)
     if GEMINI_API_KEY:
         try:
             import google.generativeai as genai
@@ -501,29 +526,28 @@ def _call_ai(prompt: str, max_tokens: int = 260) -> str:
             if txt:
                 return txt
         except Exception as e:
-            print(f"Gemini warning: {e!r}")
+            print(f"Gemini fallback skipped: {type(e).__name__}")
+
     return ""
 
 
 def ai_validate_option_catalyst(setup: dict) -> tuple[bool, str]:
-    """\n    Asks Groq/Gemini to verify whether the macro/news catalyst, Implied Volatility regime,\n    and Dark Pool flow justify buying a weekly CALL or PUT.\n    """
     prompt = (
-        f"You are an options strategist evaluating a LONG weekly {setup['option_type']} option on {setup['name']} ({setup['asset_class']}).\n"
+        f"Evaluate a LONG weekly {setup['option_type']} option on {setup['name']} ({setup['asset_class']}).\n"
         f"Spot: {setup['spot']} | Move: {setup['move_atr']:+.2f}x ATR | "
         f"IV: {setup['iv']['effective_iv']}% (IV Rank {setup['iv']['iv_rank']}/100, {setup['iv']['iv_regime']}) | "
-        f"Dark Pool Proxy: {setup['dark_pool']['block_bias']} (score {setup['dark_pool']['dpx_score']}, CMF20 {setup['dark_pool']['cmf_20']}, "
-        f"3h block prints {setup['dark_pool']['block_prints_3h']}).\n"
-        f"Headlines: {' | '.join(setup['headlines']) or 'Technical breakout without major headline'}\n\n"
-        "Reply starting with 'APPROVE:' or 'SKIP:' followed by 1 concise sentence explaining the catalyst, IV edge, and dark pool alignment."
+        f"Dark Pool: {setup['dark_pool']['block_bias']} (DPX {setup['dark_pool']['dpx_score']}, CMF20 {setup['dark_pool']['cmf_20']}).\n"
+        f"Headlines: {' | '.join(setup['headlines'][:3]) or 'Technical breakout'}\n\n"
+        "Reply starting with 'APPROVE:' or 'SKIP:' followed by 1 concise sentence."
     )
-    txt = _call_ai(prompt, max_tokens=160)
+    txt = _call_ai(prompt, max_tokens=140)
     if not txt:
         return True, f"APPROVE: {setup['move_atr']:+.2f}x ATR move aligned with {setup['dark_pool']['block_bias']} and IV Rank {setup['iv']['iv_rank']}."
     return txt.upper().startswith("APPROVE"), txt
 
 
 # ==============================================================================
-# 4. IG CFD DEMO WEEKLY OPTION EPIC RESOLVER & DEFINED-RISK EXECUTION
+# 4. IG CFD WEEKLY OPTION EPIC RESOLVER & LIVE EXECUTION
 # ==============================================================================
 
 def connect_ig_cfd() -> IGService:
@@ -542,10 +566,9 @@ def connect_ig_cfd() -> IGService:
 
 
 def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
-    """\n    Searches IG CFD markets for a weekly CALL or PUT matching the target strike\n    (ATM when IV Rank <= 65, 1-step OTM when IV Rank > 65 to offset expensive premium).\n    """
     spot = float(setup["spot"])
     step = float(setup["strike_step"])
-    opt_type = setup["option_type"]  # CALL or PUT
+    opt_type = setup["option_type"]
     iv_rank = float(setup["iv"]["iv_rank"])
 
     atm_strike = round(spot / step) * step
@@ -575,9 +598,7 @@ def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
                         continue
                     if opt_type not in name.upper() and f".{opt_type[0]}." not in epic.upper():
                         continue
-                    # Prefer weekly expiries (exclude DFB / daily-only unless weekly is unavailable)
                     is_weekly = ("WEEK" in name.upper()) or (expiry not in ("DFB", "-") and "DAILY" not in name.upper())
-                    # Extract numeric strike from instrumentName if present
                     nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", name.replace(",", ""))]
                     strike_diff = min([abs(n - target_strike) for n in nums], default=999999.0)
                     candidates.append((0 if is_weekly else 1, strike_diff, m))
@@ -598,7 +619,8 @@ def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
 
 def execute_weekly_options():
     print("==================================================")
-    print("  🎯 IG CFD DEMO — WEEKLY OPTIONS (IV + DARK POOL)")
+    print(f"  🎯 IG CFD ({IG_ACC_TYPE}) — WEEKLY OPTIONS (LIVE EXECUTION)")
+    print(f"  Min Move ATR: {MIN_MOVE_ATR}x | Max Premium: £{MAX_PREMIUM_PER_TRADE_GBP:.2f}")
     print("==================================================")
 
     state = load_state()
@@ -623,13 +645,16 @@ def execute_weekly_options():
         save_state(state)
         return
 
+    scan_log = []
     setups = []
     for mkt in MARKETS:
         locked, reason = _is_market_locked(state, mkt["key"])
         if locked:
-            print(f"🧊 Skipping {mkt['key']}: {reason}")
+            msg = f"  🧊 {mkt['key']}: {reason}"
+            print(msg)
+            scan_log.append(msg)
             continue
-        s = analyze_market_setup(mkt)
+        s = analyze_market_setup(mkt, scan_log)
         if s:
             setups.append(s)
 
@@ -638,15 +663,21 @@ def execute_weekly_options():
 
     if not setups:
         save_state(state)
+        if DISCORD_SCAN_HEARTBEAT:
+            summary_lines = "\n".join(scan_log[:8])
+            post_discord(
+                "IG CFD Weekly Options Bot",
+                f"📡 **Weekly Options Scan ({today_str})** — `0` setups cleared `{MIN_MOVE_ATR}x ATR` + Dark Pool filter:\n{summary_lines}",
+            )
         return
 
-    ig = None
-    if not IG_DRY_RUN:
-        if not (IG_USERNAME and IG_PASSWORD and IG_API_KEY):
-            print("❌ IG credentials missing.")
-            return
-        ig = connect_ig_cfd()
+    if not (IG_USERNAME and IG_PASSWORD and IG_API_KEY):
+        print("❌ IG credentials missing.")
+        return
 
+    ig = connect_ig_cfd()
+
+    placed_count = 0
     for setup in setups:
         if int(state.get("trades_today", 0)) >= MAX_DAILY_OPTION_TRADES:
             break
@@ -659,17 +690,8 @@ def execute_weekly_options():
             print(f"🤖 AI skipped {setup['key']} {setup['option_type']}: {ai_note}")
             continue
 
-        # Halve max premium budget when IV Rank > 65 (expensive implied volatility)
         iv_rank = float(setup["iv"]["iv_rank"])
         budget_gbp = MAX_PREMIUM_PER_TRADE_GBP * (0.5 if iv_rank > 65.0 else 1.0)
-
-        if IG_DRY_RUN:
-            print(
-                f"[DRY_RUN] BUY WEEKLY {setup['option_type']} on {setup['name']} ({setup['key']}) | "
-                f"Budget £{budget_gbp:.2f} | IV Rank {iv_rank} | DPX {setup['dark_pool']['dpx_score']} | {ai_note}"
-            )
-            state["trades_today"] = int(state.get("trades_today", 0)) + 1
-            continue
 
         opt_mkt = resolve_weekly_option_epic(ig, setup)
         if not opt_mkt or not opt_mkt.get("epic"):
@@ -685,7 +707,6 @@ def execute_weekly_options():
                 print(f"⚠️ Invalid option ask/offer price ({offer}) on {epic}; skipping.")
                 continue
 
-            # Defined-risk sizing: max loss = size * offer (never sell/write options!)
             min_size = 0.1
             size = round(max(min_size, budget_gbp / offer), 2)
             est_premium_gbp = round(size * offer, 2)
@@ -726,6 +747,7 @@ def execute_weekly_options():
                 "opened_at": datetime.now(timezone.utc).isoformat(),
             }
             state["trades_today"] = int(state.get("trades_today", 0)) + 1
+            placed_count += 1
 
             msg = (
                 f"🎯 **IG CFD Weekly Option Bought**: `{setup['name']}` **{setup['option_type']}** (`{opt_mkt.get('name')}`)\n"
@@ -742,70 +764,14 @@ def execute_weekly_options():
         except Exception as e:
             print(f"⚠️ Unexpected option execution error on {epic}: {e!r}")
 
+    if placed_count == 0 and DISCORD_SCAN_HEARTBEAT:
+        post_discord(
+            "IG CFD Weekly Options Bot",
+            f"📡 **Weekly Options Scan ({today_str})** — `{len(setups)}` setup(s) found, `0` orders filled (filtered by AI or IG market status).",
+        )
+
     save_state(state)
 
 
-def monitor_weekly_options():
-    print("==================================================")
-    print("  🔍 IG CFD WEEKLY OPTIONS — PROFIT & IV SURVEILLANCE")
-    print("==================================================")
-    state = load_state()
-    active = state.get("active_options", {})
-    if not active:
-        print("📭 No active weekly option positions tracked.")
-        return
-
-    if IG_DRY_RUN or not (IG_USERNAME and IG_PASSWORD and IG_API_KEY):
-        print("ℹ️ Dry-run or missing IG credentials; skipping live position poll.")
-        return
-
-    ig = connect_ig_cfd()
-    pos_res = ig.fetch_open_positions()
-    positions = pos_res.to_dict("records") if isinstance(pos_res, pd.DataFrame) else (pos_res.get("positions", []) if isinstance(pos_res, dict) else pos_res)
-
-    open_by_epic = {}
-    for p in positions:
-        p_data = p.get("position", {}) if isinstance(p.get("position"), dict) else p
-        m_data = p.get("market", {}) if isinstance(p.get("market"), dict) else p
-        ep = m_data.get("epic") or p_data.get("epic")
-        if ep:
-            open_by_epic[ep] = (p_data, m_data)
-
-    dirty = False
-    for key, meta in list(active.items()):
-        ep = meta.get("epic")
-        if ep not in open_by_epic:
-            # Closed or expired on broker
-            max_risk = float(meta.get("max_risk_gbp") or 0.0)
-            _record_loss(state, key, -max_risk)
-            active.pop(key, None)
-            dirty = True
-            continue
-
-        p_data, m_data = open_by_epic[ep]
-        open_lvl = float(p_data.get("level") or meta.get("entry_premium_pts") or 0.0)
-        bid = float(m_data.get("bid") or open_lvl)
-        size = float(p_data.get("size") or meta.get("size") or 0.0)
-        if open_lvl > 0:
-            roi_pct = (bid - open_lvl) / open_lvl * 100.0
-            pnl_gbp = (bid - open_lvl) * size
-            print(f"📈 [{meta['name']} {meta['option_type']}] Entry {open_lvl} -> Bid {bid} ({roi_pct:+.1f}% | £{pnl_gbp:+.2f})")
-            # Alert to take partial/full profits at +60% option gain before theta decay accelerates
-            if roi_pct >= 60.0 and not meta.get("tp_alert_sent"):
-                post_discord(
-                    "IG CFD Weekly Options Bot",
-                    f"💰 **Weekly Option Profit Target (+{roi_pct:.0f}%)**: `{meta['option_name']}` (`£{pnl_gbp:+.2f}`) — consider locking in gains before theta decay.",
-                )
-                meta["tp_alert_sent"] = True
-                dirty = True
-
-    if dirty:
-        save_state(state)
-
-
 if __name__ == "__main__":
-    mode = os.getenv("RUN_MODE", "execute")
-    if mode == "monitor":
-        monitor_weekly_options()
-    else:
-        execute_weekly_options()
+    execute_weekly_options()
