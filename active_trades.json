@@ -1,63 +1,36 @@
 {
-    "date": "2026-12-01",
+    "date": "2026-12-02",
     "counts": {
-        "UK": 3,
+        "UK": 0,
         "US": 3
     },
     "active_orders": {
-        "KA.D.TSCO.DAILY.IP": {
-            "dealReference": "LCMWB64W96UTYSX",
-            "ticker": "TSCO.L",
-            "region": "UK",
-            "side": "LONG",
-            "stopLevel": 527.7,
-            "limitLevel": 560.0,
-            "timestamp": "2026-12-01T08:47:27.429033"
-        },
-        "KA.D.SSE.DAILY.IP": {
-            "dealReference": "232K89U3NXYTYSX",
-            "ticker": "SSE.L",
-            "region": "UK",
-            "side": "LONG",
-            "stopLevel": 2605.1,
-            "limitLevel": 2764.6,
-            "timestamp": "2026-12-01T08:47:31.311475"
-        },
-        "KA.D.COCHLN.DAILY.IP": {
-            "dealReference": "MLPLAE36N7CTYSX",
-            "ticker": "CCH.L",
-            "region": "UK",
-            "side": "LONG",
-            "stopLevel": 4237.2,
-            "limitLevel": 4496.6,
-            "timestamp": "2026-12-01T08:47:34.492354"
-        },
-        "UC.D.MRVL.DAILY.IP": {
-            "dealReference": "9BGJRV6QZN4TYSX",
-            "ticker": "MRVL",
-            "region": "US",
-            "side": "LONG",
-            "stopLevel": 14713.9,
-            "limitLevel": 16454.8,
-            "timestamp": "2026-12-01T18:39:14.945467"
-        },
-        "UD.D.VICRUS.DAILY.IP": {
-            "dealReference": "RJET82NUK6GTYSX",
-            "ticker": "VICR",
+        "UC.D.NVDA.DAILY.IP": {
+            "dealReference": "4ZX39ZB43N8TYSX",
+            "ticker": "NVDA",
             "region": "US",
             "side": "SHORT",
-            "stopLevel": 15352.0,
-            "limitLevel": 13536.1,
-            "timestamp": "2026-12-01T18:39:17.010071"
+            "stopLevel": 15604.8,
+            "limitLevel": 13892.4,
+            "timestamp": "2026-12-02T15:21:56.625504"
         },
-        "UA.D.ARWRUS.DAILY.IP": {
-            "dealReference": "GNRNNCTMAYTYSX",
-            "ticker": "ARWR",
+        "SE.D.OACUS.DAILY.IP": {
+            "dealReference": "KFZKE9SVVCCTYSX",
+            "ticker": "HIMS",
+            "region": "US",
+            "side": "SHORT",
+            "stopLevel": 1542.6,
+            "limitLevel": 1401.3,
+            "timestamp": "2026-12-02T15:21:58.903807"
+        },
+        "UD.D.WINGUS.DAILY.IP": {
+            "dealReference": "VKJV637U4S4TYSX",
+            "ticker": "WING",
             "region": "US",
             "side": "LONG",
-            "stopLevel": 5312.8,
-            "limitLevel": 5654.2,
-            "timestamp": "2026-12-01T18:39:18.940903"
+            "stopLevel": 16108.0,
+            "limitLevel": 17281.0,
+            "timestamp": "2026-12-02T15:22:00.931156"
         }
     },
     "risk_alerts": {}
