@@ -2,8 +2,8 @@ name: IG CFD Weekly Options Bot
 
 on:
   schedule:
-    # Execute scan & trade during active London/US sessions (Mon-Fri, every 30m 07:30-20:30 UTC)
-    - cron: "0,30 7-20 * * 1-5"
+    # Execute scan & trade during active London/US sessions (Mon-Fri, every 30m 08:00-20:30 UTC)
+    - cron: "0,30 8-20 * * 1-5"
     # Monitor open options every 15m during active market hours (Mon-Fri, 08:00-21:00 UTC)
     - cron: "*/15 8-21 * * 1-5"
   workflow_dispatch:
@@ -57,7 +57,6 @@ jobs:
           IG_API_KEY: ${{ secrets.IG_API_KEY }}
           IG_ACC_TYPE: ${{ vars.IG_ACC_TYPE || 'DEMO' }}
           IG_CFD_ACC_NUMBER: ${{ secrets.IG_CFD_ACC_NUMBER }}
-          IG_DRY_RUN: ${{ vars.IG_DRY_RUN || 'true' }}
           IG_MAX_DAILY_OPTION_TRADES: ${{ vars.IG_MAX_DAILY_OPTION_TRADES || '3' }}
           IG_MAX_PREMIUM_PER_TRADE_GBP: ${{ vars.IG_MAX_PREMIUM_PER_TRADE_GBP || '60.0' }}
           IG_MAX_DAILY_LOSS_GBP: ${{ vars.IG_MAX_DAILY_LOSS_GBP || '175.0' }}
@@ -74,7 +73,6 @@ jobs:
           IG_API_KEY: ${{ secrets.IG_API_KEY }}
           IG_ACC_TYPE: ${{ vars.IG_ACC_TYPE || 'DEMO' }}
           IG_CFD_ACC_NUMBER: ${{ secrets.IG_CFD_ACC_NUMBER }}
-          IG_DRY_RUN: ${{ vars.IG_DRY_RUN || 'true' }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python monitor_ig_options.py
 
