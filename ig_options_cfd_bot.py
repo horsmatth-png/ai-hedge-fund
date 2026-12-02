@@ -579,42 +579,115 @@ def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
 
     strike_str = f"{target_strike:.4f}".rstrip("0").rstrip(".") if step < 1 else str(int(round(target_strike)))
 
+    expanded_queries = []
     for base_q in setup["ig_queries"]:
-        for query in (f"{base_q} {strike_str} {opt_type}", f"{base_q} {opt_type}", base_q):
-            try:
-                res = ig.search_markets(query)
-                markets = res.get("markets", []) if isinstance(res, dict) else res.to_dict("records")
-                candidates = []
-                for m in markets:
-                    epic = str(m.get("epic", ""))
-                    name = str(m.get("instrumentName", ""))
-                    instr_type = str(m.get("instrumentType", ""))
-                    status = str(m.get("marketStatus", ""))
-                    expiry = str(m.get("expiry", ""))
+        for q in (
+            f"{base_q} {strike_str} {opt_type}",
+            f"{base_q} {opt_type}",
+            f"{base_q} Option",
+            base_q,
+            base_q.replace("/", ""),
+            base_q.replace("/", " "),
+        ):
+            if q not in expanded_queries:
+                expanded_queries.append(q)
 
-                    if status != "TRADEABLE":
-                        continue
-                    if "OPT" not in instr_type.upper() and not epic.startswith("OP."):
-                        continue
-                    if opt_type not in name.upper() and f".{opt_type[0]}." not in epic.upper():
-                        continue
-                    is_weekly = ("WEEK" in name.upper()) or (expiry not in ("DFB", "-") and "DAILY" not in name.upper())
-                    nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", name.replace(",", ""))]
-                    strike_diff = min([abs(n - target_strike) for n in nums], default=999999.0)
-                    candidates.append((0 if is_weekly else 1, strike_diff, m))
+    for query in expanded_queries:
+        try:
+            res = ig.search_markets(query)
+            markets = res.get("markets", []) if isinstance(res, dict) else (res.to_dict("records") if hasattr(res, "to_dict") else [])
+            candidates = []
+            for m in markets:
+                epic = str(m.get("epic", ""))
+                name = str(m.get("instrumentName", ""))
+                instr_type = str(m.get("instrumentType", ""))
+                status = str(m.get("marketStatus", ""))
+                expiry = str(m.get("expiry", ""))
 
-                if candidates:
-                    candidates.sort(key=lambda x: (x[0], x[1]))
-                    best = candidates[0][2]
-                    return {
-                        "epic": best.get("epic"),
-                        "name": best.get("instrumentName"),
-                        "expiry": best.get("expiry"),
-                        "target_strike": target_strike,
-                    }
-            except Exception as e:
-                print(f"IG option search warning ({query}): {e!r}")
+                if status and status not in ("TRADEABLE", "EDITS_ONLY", "ON_AUCTION"):
+                    continue
+                is_opt = ("OPT" in instr_type.upper()) or epic.startswith("OP.") or ("OPTION" in name.upper())
+                if not is_opt:
+                    continue
+
+                opt_match = (
+                    (opt_type in name.upper())
+                    or (f".{opt_type[0]}." in epic.upper())
+                    or (f"{opt_type[0]}." in epic.upper())
+                )
+                if not opt_match:
+                    continue
+
+                is_weekly = ("WEEK" in name.upper()) or (expiry not in ("DFB", "-") and "DAILY" not in name.upper())
+                nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", name.replace(",", ""))]
+                strike_diff = min([abs(n - target_strike) for n in nums], default=999999.0)
+                status_rank = 0 if status == "TRADEABLE" else 1
+                candidates.append((status_rank, 0 if is_weekly else 1, strike_diff, m))
+
+            if candidates:
+                candidates.sort(key=lambda x: (x[0], x[1], x[2]))
+                best = candidates[0][3]
+                return {
+                    "epic": best.get("epic"),
+                    "name": best.get("instrumentName"),
+                    "expiry": best.get("expiry"),
+                    "target_strike": target_strike,
+                }
+        except Exception as e:
+            print(f"IG option search warning ({query}): {e!r}")
     return None
+
+
+def _place_ig_option_order(ig: IGService, epic: str, expiry: str, size: float, snap: dict):
+    """
+    Places a BUY order on an IG weekly option epic.
+    Tries MARKET open position first; if IG returns
+    `error.trading.otc.market-orders.not-supported-for-epic`, falls back to a
+    working LIMIT order at the current offer/bid price.
+    """
+    exp_val = expiry if expiry and expiry != "-" else "DFB"
+    try:
+        return ig.create_open_position(
+            currency_code="GBP",
+            direction="BUY",
+            epic=epic,
+            expiry=exp_val,
+            force_open=True,
+            guaranteed_stop=False,
+            level=None,
+            limit_distance=None,
+            limit_level=None,
+            order_type="MARKET",
+            quote_id=None,
+            size=size,
+            stop_distance=None,
+            stop_level=None,
+            trailing_stop=False,
+            trailing_stop_increment=None,
+        )
+    except IGException as e:
+        err_str = str(e)
+        if "market-orders.not-supported-for-epic" not in err_str:
+            raise
+        offer = float(snap.get("offer") or 0.0)
+        bid = float(snap.get("bid") or 0.0)
+        limit_px = offer if offer > 0 else bid
+        if limit_px <= 0:
+            raise
+        print(f"ℹ️ MARKET order unsupported on {epic}; placing working LIMIT order @ {limit_px} (expiry={exp_val})...")
+        return ig.create_working_order(
+            currency_code="GBP",
+            direction="BUY",
+            epic=epic,
+            expiry=exp_val,
+            level=limit_px,
+            order_type="LIMIT",
+            size=size,
+            time_in_force="GOOD_TILL_CANCELLED",
+            guaranteed_stop=False,
+            stop_level=None,
+            limit_level=None,
+        )
 
 
 def execute_weekly_options():
@@ -714,23 +787,12 @@ def execute_weekly_options():
                 print(f"⛔ Option premium £{est_premium_gbp:.2f} exceeds £{MAX_PREMIUM_PER_TRADE_GBP:.2f} cap on {epic}; skipping.")
                 continue
 
-            resp = ig.create_open_position(
-                currency_code="GBP",
-                direction="BUY",
+            resp = _place_ig_option_order(
+                ig=ig,
                 epic=epic,
                 expiry=opt_mkt.get("expiry") or "-",
-                force_open=True,
-                guaranteed_stop=False,
-                level=None,
-                limit_distance=None,
-                limit_level=None,
-                order_type="MARKET",
-                quote_id=None,
                 size=size,
-                stop_distance=None,
-                stop_level=None,
-                trailing_stop=False,
-                trailing_stop_increment=None,
+                snap=snap,
             )
             deal_ref = resp.get("dealReference") if isinstance(resp, dict) else getattr(resp, "dealReference", None)
 
