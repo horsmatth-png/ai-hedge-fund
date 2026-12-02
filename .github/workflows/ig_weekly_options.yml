@@ -86,10 +86,6 @@ jobs:
             git commit -m "chore: update IG options state [skip ci]"
             git push
           fi
-```[cite: 14, 15]
-
-### Quick Note on Cron Timing & Market Split
-* Because GitHub Actions cron uses UTC, `45 7,8 * * 1-5` and `15 14,15 * * 1-5` run at the `:45` / `:15` mark in both the UTC hour and the BST-adjusted UTC hour—so if you only want it to fire once per window (for instance, strictly at `08:45 UTC` and `15:15 UTC` during GMT), you can narrow the hours to `45 8 * * 1-5` and `15 15 * * 1-5`[cite: 14, 15].
-* Right now, `ig_options_cfd_bot.py` scans all 8 markets in `MARKETS` together on each execution run rather than splitting UK-only tickers at `08:45` and US-only tickers at `15:15`[cite: 14].
+US-only tickers at `15:15`[cite: 14].
 
 Would you like `ig_options_cfd_bot.py` updated to filter UK markets at the `08:45 UK` run and US markets at the `15:15 UK` run?
