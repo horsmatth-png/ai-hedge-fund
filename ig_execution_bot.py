@@ -700,6 +700,56 @@ def _place_ig_option_order(ig: IGService, epic: str, expiry: str, size: float, s
         )
 
 
+def _get_gbp_per_usd() -> float:
+    try:
+        df = yf.download("GBPUSD=X", period="5d", interval="1d", progress=False, auto_adjust=False)
+        if df is not None and not df.empty:
+            s = df["Close"].iloc[:, 0] if isinstance(df["Close"], pd.DataFrame) else df["Close"]
+            rate = float(s.dropna().iloc[-1])
+            if rate > 0.5:
+                return 1.0 / rate
+    except Exception:
+        pass
+    return 0.78
+
+
+def _compute_option_contracts(ig: IGService, epic: str, offer: float, budget_gbp: float) -> tuple[int, float]:
+    """
+    Computes whole-contract size for IG options (which typically have `min: 1` contract
+    and point values like $10/pt or £10/pt) so max defined premium risk stays within budget_gbp.
+    Returns (contracts, est_premium_gbp).
+    """
+    pt_value_ccy = 10.0
+    ccy = "GBP"
+    try:
+        details = ig.fetch_market_by_epic(epic)
+        inst = details.get("instrument", {}) if isinstance(details, dict) else getattr(details, "instrument", {})
+        if isinstance(inst, dict):
+            ccy = str(inst.get("currencies", [{}])[0].get("code") or "GBP").upper() if inst.get("currencies") else "GBP"
+            for k in ("contractSize", "valueOfOnePip", "onePipMeans"):
+                val = inst.get(k)
+                if val is not None:
+                    m = re.findall(r"\d+(?:\.\d+)?", str(val))
+                    if m and float(m[0]) > 0:
+                        pt_value_ccy = float(m[0])
+                        break
+    except Exception:
+        pass
+
+    fx_to_gbp = _get_gbp_per_usd() if ccy == "USD" else 1.0
+    cost_1_contract_gbp = offer * pt_value_ccy * fx_to_gbp
+    if cost_1_contract_gbp <= 0:
+        return 0, 0.0
+
+    max_contracts = int(budget_gbp // cost_1_contract_gbp)
+    if max_contracts < 1:
+        return 0, round(cost_1_contract_gbp, 2)
+
+    contracts = min(max_contracts, 10)
+    est_premium_gbp = round(contracts * cost_1_contract_gbp, 2)
+    return contracts, est_premium_gbp
+
+
 def execute_weekly_options():
     print("==================================================")
     print(f"  🎯 IG CFD ({IG_ACC_TYPE}) — WEEKLY OPTIONS (LIVE EXECUTION)")
@@ -790,9 +840,13 @@ def execute_weekly_options():
                 print(f"⚠️ Invalid option ask/offer price ({offer}) on {epic}; skipping.")
                 continue
 
-            min_size = 0.1
-            size = round(max(min_size, budget_gbp / offer), 2)
-            est_premium_gbp = round(size * offer, 2)
+            size, est_premium_gbp = _compute_option_contracts(ig, epic, offer, budget_gbp)
+            if size < 1:
+                print(
+                    f"⛔ 1 option contract on {epic} costs ~£{est_premium_gbp:.2f} (offer={offer}), "
+                    f"exceeding budget £{budget_gbp:.2f}; skipping."
+                )
+                continue
             if est_premium_gbp > MAX_PREMIUM_PER_TRADE_GBP * 1.1:
                 print(f"⛔ Option premium £{est_premium_gbp:.2f} exceeds £{MAX_PREMIUM_PER_TRADE_GBP:.2f} cap on {epic}; skipping.")
                 continue
