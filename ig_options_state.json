@@ -1,1 +1,21 @@
-
+{
+    "date": "2026-12-02",
+    "trades_today": 1,
+    "realized_pl_today": 0.0,
+    "ticker_loss_history": {},
+    "active_options": {
+        "FTSE100": {
+            "key": "FTSE100",
+            "name": "FTSE 100",
+            "epic": "OP.D.FTSE1.10800C.IP",
+            "option_name": "FTSE 10800 CALL",
+            "option_type": "CALL",
+            "size": 0.45,
+            "entry_premium_pts": 133.3,
+            "max_risk_gbp": 59.99,
+            "dealReference": "CSKUYUULSHUTYSX",
+            "opened_at": "2026-12-02T10:11:16.141517+00:00"
+        }
+    },
+    "risk_alerts": {}
+}
