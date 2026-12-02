@@ -1,6 +1,6 @@
 {
     "date": "2026-12-02",
-    "trades_today": 1,
+    "trades_today": 2,
     "realized_pl_today": 0.0,
     "ticker_loss_history": {},
     "active_options": {
@@ -15,6 +15,18 @@
             "max_risk_gbp": 59.99,
             "dealReference": "CSKUYUULSHUTYSX",
             "opened_at": "2026-12-02T10:11:16.141517+00:00"
+        },
+        "EURUSD": {
+            "key": "EURUSD",
+            "name": "EUR/USD",
+            "epic": "DO.D.EURO.65.IP",
+            "option_name": "Daily EURUSD 10730 PUT",
+            "option_type": "PUT",
+            "size": 20.0,
+            "entry_premium_pts": 3.0,
+            "max_risk_gbp": 60.0,
+            "dealReference": "395SBKBVFH4TYSX",
+            "opened_at": "2026-12-02T15:05:12.730089+00:00"
         }
     },
     "risk_alerts": {}
