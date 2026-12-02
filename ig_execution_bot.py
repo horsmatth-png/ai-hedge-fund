@@ -1,9 +1,7 @@
 import os
 import re
 import json
-from datetime import datetime, timedelta
-from io import StringIO
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -19,919 +17,833 @@ load_dotenv()
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY") or os.getenv("FINNHUB_KEY")
 
 IG_USERNAME = os.getenv("IG_USERNAME")
 IG_PASSWORD = os.getenv("IG_PASSWORD")
 IG_API_KEY = os.getenv("IG_API_KEY")
 IG_ACC_TYPE = os.getenv("IG_ACC_TYPE", "DEMO")
-IG_ACC_NUMBER = os.getenv("IG_ACC_NUMBER")
+IG_CFD_ACC_NUMBER = os.getenv("IG_CFD_ACC_NUMBER") or os.getenv("IG_ACC_NUMBER")
 
-# State & Limits
-STATE_FILE = "active_trades.json"
-MAX_TRADES_PER_REGION = 3
-REQUIRE_STOP_LOSS = True
+# Risk & Scanner Config
+STATE_FILE = "ig_options_state.json"
+MAX_DAILY_OPTION_TRADES = int(os.getenv("IG_MAX_DAILY_OPTION_TRADES", "3"))
+MAX_PREMIUM_PER_TRADE_GBP = float(os.getenv("IG_MAX_PREMIUM_PER_TRADE_GBP", "60.0"))
+MAX_DAILY_LOSS_GBP = float(os.getenv("IG_MAX_DAILY_LOSS_GBP", "175.0"))
+MAX_TICKER_LOSSES = int(os.getenv("IG_MAX_TICKER_LOSSES", "2"))
+TICKER_COOLDOWN_DAYS = int(os.getenv("IG_TICKER_COOLDOWN_DAYS", "7"))
+MIN_MOVE_ATR = float(os.getenv("IG_MIN_MOVE_ATR", "0.25"))
+DISCORD_SCAN_HEARTBEAT = os.getenv("IG_DISCORD_SCAN_HEARTBEAT", "true").lower() in ("1", "true", "yes")
 
-# AI & Scanner Config
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+# Active Groq Free-Tier Models (2026): openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-SHORTLIST_SIZE = int(os.getenv("SHORTLIST_SIZE", "60"))
-ACCOUNT_SIZE_GBP = float(os.getenv("ACCOUNT_SIZE", "50000"))
-RISK_PER_TRADE_PCT = float(os.getenv("RISK_PER_TRADE_PCT", "0.5"))
-MAX_PER_SECTOR = 1
-MEGA_CAP_CAP = 2
+GROQ_FREE_MODELS = [GROQ_MODEL, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
-UA = {"User-Agent": "Mozilla/5.0 (compatible; quant-scanner/1.0)"}
-MEGA_CAPS = {"AAPL", "MSFT", "GOOGL", "GOOG", "AMZN", "META", "NVDA", "TSLA", "AVGO"}
+UA = {"User-Agent": "Mozilla/5.0 (compatible; ig-weekly-options-bot/1.0)"}
 
-REGION_CFG = {
-    "US": {
-        "tz": "America/New_York",
-        "ccy": "$",
-        "scale": 1.0,
-        "pts_per_unit": 100.0,
-        "min_price": 5.0,
-        "min_value": 40e6,
-        "bot": "IG Spread Bet US Engine",
+# Target Universe: Major Indices, Gold, Oil, and Major Currencies
+MARKETS = [
+    {
+        "key": "US500",
+        "name": "US 500",
+        "asset_class": "Index",
+        "yf_spot": "^GSPC",
+        "yf_proxy": "SPY",
+        "yf_iv": "^VIX",
+        "ig_queries": ["US 500", "S&P 500"],
+        "strike_step": 25.0,
+        "news_query": "S&P 500 stocks macro",
     },
-    "UK": {
-        "tz": "Europe/London",
-        "ccy": "£",
-        "scale": 0.01,
-        "pts_per_unit": 1.0,
-        "min_price": 100.0,
-        "min_value": 5e6,
-        "bot": "IG Spread Bet UK Engine",
+    {
+        "key": "USTECH",
+        "name": "US Tech 100",
+        "asset_class": "Index",
+        "yf_spot": "^NDX",
+        "yf_proxy": "QQQ",
+        "yf_iv": "^VXN",
+        "ig_queries": ["US Tech 100", "Nasdaq 100"],
+        "strike_step": 100.0,
+        "news_query": "Nasdaq tech stocks AI semiconductors",
     },
-}
-
-FALLBACK_US = ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "NVDA", "AMD", "QCOM", "JPM", "BAC", "GS",
-               "V", "MA", "BLK", "UNH", "LLY", "JNJ", "PFE", "ABBV", "CAT", "GE", "RTX", "LMT"]
-FALLBACK_UK = ["SHEL.L", "AZN.L", "HSBA.L", "ULVR.L", "BP.L", "GSK.L", "RIO.L", "DGE.L", "REL.L",
-               "LLOY.L", "BARC.L", "VOD.L", "GLEN.L", "NG.L", "RR.L"]
-
-SHOCK_RE = re.compile(
-    r"\b(resigns?|resignation|investigation|fraud|subpoena|lawsuit|sec probe|"
-    r"step(s|ping)? down|recall|bankruptcy|halted|restat\w+|short report)\b",
-    re.I,
-)
+    {
+        "key": "FTSE100",
+        "name": "FTSE 100",
+        "asset_class": "Index",
+        "yf_spot": "^FTSE",
+        "yf_proxy": "EWU",
+        "yf_iv": "^VIX",
+        "ig_queries": ["FTSE 100"],
+        "strike_step": 50.0,
+        "news_query": "FTSE 100 UK economy Bank of England",
+    },
+    {
+        "key": "WALLST",
+        "name": "Wall Street",
+        "asset_class": "Index",
+        "yf_spot": "^DJI",
+        "yf_proxy": "DIA",
+        "yf_iv": "^VIX",
+        "ig_queries": ["Wall Street", "Dow Jones"],
+        "strike_step": 100.0,
+        "news_query": "Dow Jones industrials US economy",
+    },
+    {
+        "key": "GOLD",
+        "name": "Spot Gold",
+        "asset_class": "Commodity",
+        "yf_spot": "GC=F",
+        "yf_proxy": "GLD",
+        "yf_iv": "^GVZ",
+        "ig_queries": ["Gold", "Spot Gold"],
+        "strike_step": 25.0,
+        "news_query": "Gold price Federal Reserve inflation yields",
+    },
+    {
+        "key": "OIL",
+        "name": "US Crude Oil",
+        "asset_class": "Commodity",
+        "yf_spot": "CL=F",
+        "yf_proxy": "USO",
+        "yf_iv": "^OVX",
+        "ig_queries": ["US Crude", "Oil - US Crude", "WTI"],
+        "strike_step": 1.0,
+        "news_query": "WTI crude oil OPEC inventories",
+    },
+    {
+        "key": "EURUSD",
+        "name": "EUR/USD",
+        "asset_class": "FX",
+        "yf_spot": "EURUSD=X",
+        "yf_proxy": "FXE",
+        "yf_iv": "^VIX",
+        "ig_queries": ["EUR/USD"],
+        "strike_step": 0.005,
+        "news_query": "EUR USD ECB Federal Reserve",
+    },
+    {
+        "key": "GBPUSD",
+        "name": "GBP/USD",
+        "asset_class": "FX",
+        "yf_spot": "GBPUSD=X",
+        "yf_proxy": "FXB",
+        "yf_iv": "^VIX",
+        "ig_queries": ["GBP/USD"],
+        "strike_step": 0.005,
+        "news_query": "GBP USD Bank of England UK inflation",
+    },
+]
 
 
 def load_state() -> dict:
+    default = {
+        "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "trades_today": 0,
+        "realized_pl_today": 0.0,
+        "ticker_loss_history": {},
+        "active_options": {},
+        "risk_alerts": {},
+    }
     if os.path.exists(STATE_FILE):
         try:
-            with open(STATE_FILE, "r") as f:
-                return json.load(f)
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                default.update(data)
         except Exception:
-            return {}
-    return {}
+            pass
+    return default
 
 
 def save_state(state: dict):
-    with open(STATE_FILE, "w") as f:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=4)
 
 
-def _wiki_constituents(url: str, suffix: str = "") -> dict:
+def post_discord(username: str, content: str):
+    if not DISCORD_WEBHOOK_URL:
+        print("⚠️ DISCORD_WEBHOOK_URL not set; skipping Discord post.")
+        return
     try:
-        html = requests.get(url, headers=UA, timeout=20).text
-        for tbl in pd.read_html(StringIO(html)):
-            cols = {str(c).lower(): c for c in tbl.columns}
-            sym_col = next((cols[k] for k in cols if k in ("symbol", "ticker", "epic")), None)
-            sec_col = next((cols[k] for k in cols if "sector" in k or "industry" in k), None)
-            if sym_col is None or len(tbl) < 30:
-                continue
-            out = {}
-            for _, row in tbl.iterrows():
-                sym = str(row[sym_col]).strip().rstrip(".").replace(".", "-")
-                if not sym or sym.lower() == "nan":
-                    continue
-                out[sym + suffix] = str(row[sec_col]) if sec_col is not None else "Unknown"
-            return out
+        r = requests.post(
+            DISCORD_WEBHOOK_URL,
+            json={"username": username, "content": content},
+            timeout=10,
+        )
+        if r.status_code >= 300:
+            print(f"⚠️ Discord webhook returned HTTP {r.status_code}: {r.text[:200]}")
     except Exception as e:
-        print(f"Wiki fetch warning: {e!r}")
-    return {}
+        print(f"Discord warning: {e!r}")
 
 
-def get_universe(region: str) -> dict:
-    try:
-        if region == "US":
-            uni = {}
-            uni.update(_wiki_constituents("https://en.wikipedia.org/wiki/List_of_S%26P_400_companies"))
-            uni.update(_wiki_constituents("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"))
-        else:
-            uni = _wiki_constituents("https://en.wikipedia.org/wiki/FTSE_100_Index", suffix=".L")
-        if len(uni) >= 50:
-            print(f"Universe ({region}): {len(uni)} tickers loaded")
-            return uni
-    except Exception as e:
-        print(f"Universe fetch failed: {e!r}")
-    fb = FALLBACK_US if region == "US" else FALLBACK_UK
-    print(f"Using fallback universe ({len(fb)} tickers)")
-    return {t: "Unknown" for t in fb}
-
-
-def _split(raw, chunk):
-    out = {}
-    if raw is None or raw.empty:
-        return out
-    if isinstance(raw.columns, pd.MultiIndex):
-        top = set(raw.columns.get_level_values(0))
-        for t in chunk:
-            if t in top:
-                d = raw[t].dropna(how="all")
-                if not d.empty:
-                    out[t] = d
-    else:
-        out[chunk[0]] = raw.dropna(how="all")
-    return out
-
-
-def batch_download(tickers, chunk_size=100, **kw):
-    result = {}
-    for i in range(0, len(tickers), chunk_size):
-        chunk = tickers[i:i + chunk_size]
+def _is_market_locked(state: dict, key: str) -> tuple[bool, str]:
+    entry = state.get("ticker_loss_history", {}).get(key)
+    if not entry:
+        return False, ""
+    locked_until = entry.get("locked_until")
+    if locked_until:
         try:
-            raw = yf.download(chunk, group_by="ticker", progress=False, threads=True, auto_adjust=False, **kw)
-            result.update(_split(raw, chunk))
-        except Exception as e:
-            print(f"Batch download error: {e!r}")
-    return result
-
-
-def wilder_rsi(close: pd.Series, n: int = 14) -> float:
-    d = close.diff()
-    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
-    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
-    rs = up / dn.replace(0, np.nan)
-    val = (100 - 100 / (1 + rs)).iloc[-1]
-    return float(val) if pd.notna(val) else 50.0
-
-
-def atr(df: pd.DataFrame, n: int = 14) -> float:
-    pc = df["Close"].shift(1)
-    tr = pd.concat([df["High"] - df["Low"], (df["High"] - pc).abs(), (df["Low"] - pc).abs()], axis=1).max(axis=1)
-    return float(tr.rolling(n).mean().iloc[-1])
-
-
-def stage1_shortlist(universe: dict, cfg: dict, today) -> tuple:
-    daily = batch_download(list(universe), period="4mo", interval="1d")
-    rows = []
-    for t, df in daily.items():
-        try:
-            if len(df) < 40:
-                continue
-            has_today = df.index[-1].date() == today
-            hist = df.iloc[:-1] if has_today else df
-            prev_close = float(hist["Close"].iloc[-1])
-            price = float(df["Close"].iloc[-1])
-            if price < cfg["min_price"]:
-                continue
-            value = float((hist["Close"] * hist["Volume"]).tail(20).mean()) * cfg["scale"]
-            if value < cfg["min_value"]:
-                continue
-            a = atr(hist)
-            atr_pct = a / prev_close
-            move = (price - prev_close) / prev_close if has_today else 0.0
-            rank = abs(move) / max(atr_pct, 1e-4) + atr_pct * 50
-            rows.append({"ticker": t, "rank": rank, "has_today": has_today})
+            if datetime.now(timezone.utc) < datetime.fromisoformat(locked_until):
+                return True, f"{key} locked after {entry.get('losses')} losses until {locked_until[:10]}"
         except Exception:
-            continue
-    rows.sort(key=lambda r: r["rank"], reverse=True)
-    print(f"Stage 1: {len(rows)} liquid names -> shortlisting {SHORTLIST_SIZE}")
-    return [r["ticker"] for r in rows[:SHORTLIST_SIZE]], daily
+            pass
+    return False, ""
 
 
-def score_intraday(t: str, d5: pd.DataFrame, dd: pd.DataFrame, today, sector: str):
-    d5 = d5.dropna(subset=["Close", "Volume"])
-    if d5.empty:
-        return None
-    dates = np.array([i.date() for i in d5.index])
-    tdf = d5[dates == today]
-    if len(tdf) < 3:
-        return None
-    hist_days = sorted(set(dates) - {today})[-9:]
-    if len(hist_days) < 3:
-        return None
+def _record_loss(state: dict, key: str, pl_gbp: float):
+    if pl_gbp < 0:
+        hist = state.setdefault("ticker_loss_history", {})
+        rec = hist.get(key, {"losses": 0, "locked_until": None})
+        rec["losses"] = int(rec.get("losses", 0)) + 1
+        if rec["losses"] >= MAX_TICKER_LOSSES:
+            rec["locked_until"] = (datetime.now(timezone.utc) + timedelta(days=TICKER_COOLDOWN_DAYS)).isoformat()
+        hist[key] = rec
 
-    price = float(tdf["Close"].iloc[-1])
-    day_open = float(tdf["Open"].iloc[0])
-    last_time = tdf.index[-1].time()
 
-    typical = (tdf["High"] + tdf["Low"] + tdf["Close"]) / 3
-    vwap = float((typical * tdf["Volume"]).cumsum().iloc[-1] / max(tdf["Volume"].cumsum().iloc[-1], 1))
+# ==============================================================================
+# 1. FREE IMPLIED VOLATILITY & IV RANK ENGINE
+# ==============================================================================
 
-    cum_today = float(tdf["Volume"].sum())
-    cum_hist = []
-    for d in hist_days:
-        day = d5[dates == d]
-        cum_hist.append(float(day[[i.time() <= last_time for i in day.index]]["Volume"].sum()))
-    avg_cum = np.mean([c for c in cum_hist if c > 0]) if any(c > 0 for c in cum_hist) else 0
-    rel_vol = cum_today / avg_cum if avg_cum > 0 else 1.0
+def compute_iv_metrics(proxy_ticker: str, iv_ticker: str) -> dict:
+    iv_now = None
+    iv_rank = 50.0
+    chain_atm_iv = None
 
-    or_bars = tdf.iloc[:6]
-    or_high, or_low = float(or_bars["High"].max()), float(or_bars["Low"].min())
-    or_done = len(tdf) >= 6
+    try:
+        iv_df = yf.download(iv_ticker, period="1y", interval="1d", progress=False, auto_adjust=False)
+        if iv_df is not None and not iv_df.empty:
+            close_s = iv_df["Close"].iloc[:, 0] if isinstance(iv_df["Close"], pd.DataFrame) else iv_df["Close"]
+            close_s = close_s.dropna()
+            if len(close_s) >= 20:
+                iv_now = float(close_s.iloc[-1])
+                iv_low = float(close_s.min())
+                iv_high = float(close_s.max())
+                if iv_high > iv_low:
+                    iv_rank = round((iv_now - iv_low) / (iv_high - iv_low) * 100.0, 1)
+    except Exception as e:
+        print(f"IV index warning ({iv_ticker}): {e!r}")
 
-    hist_d = dd[[i.date() != today for i in dd.index]]
-    if len(hist_d) < 50:
-        return None
-    prev_close = float(hist_d["Close"].iloc[-1])
-    a = atr(hist_d)
-    sma20 = float(hist_d["Close"].rolling(20).mean().iloc[-1])
-    sma50 = float(hist_d["Close"].rolling(50).mean().iloc[-1])
-    rsi = wilder_rsi(hist_d["Close"])
-    gap_pct = (day_open - prev_close) / prev_close * 100
-    move_atr = (price - prev_close) / a
+    try:
+        tk = yf.Ticker(proxy_ticker)
+        exps = tk.options or []
+        if exps:
+            hist = tk.history(period="2d")
+            spot = float(hist["Close"].iloc[-1]) if not hist.empty else 0.0
+            target_exp = exps[0]
+            today_dt = datetime.now(timezone.utc).date()
+            for exp_str in exps:
+                dte = (datetime.strptime(exp_str, "%Y-%m-%d").date() - today_dt).days
+                if 2 <= dte <= 10:
+                    target_exp = exp_str
+                    break
+            chain = tk.option_chain(target_exp)
+            calls = chain.calls.dropna(subset=["strike", "impliedVolatility"])
+            if not calls.empty and spot > 0:
+                atm_row = calls.iloc[(calls["strike"] - spot).abs().argsort()[:1]]
+                raw_iv = float(atm_row["impliedVolatility"].iloc[0]) * 100.0
+                if 3.0 <= raw_iv <= 200.0:
+                    chain_atm_iv = round(raw_iv, 1)
+    except Exception as e:
+        print(f"Option chain IV warning ({proxy_ticker}): {e!r}")
 
-    def side_score(side: str) -> tuple:
-        s, why = 0.0, []
-        sign = 1 if side == "LONG" else -1
-        if rel_vol >= 0.8:
-            s += min(rel_vol, 3.0) / 3.0 * 25
-            why.append(f"RVOL {rel_vol:.1f}x")
-        if (price - vwap) * sign > 0:
-            s += 20
-            why.append("above VWAP" if side == "LONG" else "below VWAP")
-        if or_done:
-            if side == "LONG" and price > or_high:
-                s += 20
-                why.append("ORB break up")
-            elif side == "SHORT" and price < or_low:
-                s += 20
-                why.append("ORB break down")
-        if side == "LONG" and price > sma20 > sma50:
-            s += 15
-            why.append("daily uptrend")
-        elif side == "SHORT" and price < sma20 < sma50:
-            s += 15
-            why.append("daily downtrend")
-        if abs(gap_pct) >= 0.5 and gap_pct * sign > 0:
-            s += 10
-            why.append(f"gap {gap_pct:+.1f}%")
-        used = move_atr * sign
-        if 0.2 <= used <= 1.2:
-            s += 10
-        elif used > 1.8:
-            s -= 15
-            why.append("extended")
-        if (side == "LONG" and rsi > 78) or (side == "SHORT" and rsi < 22):
-            s -= 10
-            why.append(f"RSI {rsi:.0f} stretched")
-        return s, why
-
-    long_s, long_w = side_score("LONG")
-    short_s, short_w = side_score("SHORT")
-    side, score, why = ("LONG", long_s, long_w) if long_s >= short_s else ("SHORT", short_s, short_w)
+    effective_iv = chain_atm_iv if chain_atm_iv is not None else (round(iv_now, 1) if iv_now is not None else 20.0)
+    if iv_rank < 35.0:
+        regime = "LOW_IV_BUY_ATM"
+    elif iv_rank <= 65.0:
+        regime = "NORMAL_IV_ATM_OR_1STEP_OTM"
+    else:
+        regime = "HIGH_IV_OTM_HALF_SIZE"
 
     return {
-        "ticker": t, "sector": sector, "side": side, "score": round(score, 1), "why": why,
-        "price": price, "vwap": vwap, "rsi": round(rsi, 1), "rel_vol": round(rel_vol, 2),
-        "atr": a, "gap_pct": round(gap_pct, 2), "or_high": or_high, "or_low": or_low,
+        "iv_index": round(iv_now, 1) if iv_now is not None else None,
+        "chain_atm_iv": chain_atm_iv,
+        "effective_iv": effective_iv,
+        "iv_rank": iv_rank,
+        "iv_regime": regime,
     }
 
 
-def fetch_news(ticker: str, region: str) -> list:
+# ==============================================================================
+# 2. FREE DARK POOL & OFF-EXCHANGE INSTITUTIONAL FLOW ENGINE
+# ==============================================================================
+
+_FINRA_CACHE = {}
+
+
+def fetch_free_finra_otc_ratio(symbol: str) -> dict:
+    sym = symbol.upper()
+    if sym in _FINRA_CACHE:
+        return _FINRA_CACHE[sym]
+
+    out = {"finra_off_exchange_shares": None, "finra_week": None}
+    try:
+        url = "https://api.finra.org/data/group/otcMarket/name/weeklySummary"
+        payload = {
+            "limit": 5,
+            "compareFilters": [
+                {"compareType": "EQUAL", "fieldName": "issueSymbolIdentifier", "fieldValue": sym}
+            ],
+        }
+        r = requests.post(url, json=payload, headers={**UA, "Accept": "application/json"}, timeout=8)
+        if r.status_code == 200:
+            rows = r.json()
+            if isinstance(rows, list) and rows:
+                latest = rows[0]
+                sh = latest.get("totalWeeklyShareQuantity")
+                wk = latest.get("weekStartDate")
+                if sh:
+                    out = {"finra_off_exchange_shares": int(sh), "finra_week": str(wk)}
+    except Exception:
+        pass
+
+    _FINRA_CACHE[sym] = out
+    return out
+
+
+def compute_dark_pool_flow(proxy_ticker: str) -> dict:
+    finra = fetch_free_finra_otc_ratio(proxy_ticker)
+    dpx_score = 0.0
+    block_bias = "NEUTRAL"
+    cmf_20 = 0.0
+    block_count = 0
+    net_block_delta = 0.0
+
+    try:
+        d5 = yf.download(proxy_ticker, period="5d", interval="5m", progress=False, auto_adjust=False)
+        if d5 is not None and not d5.empty:
+            if isinstance(d5.columns, pd.MultiIndex):
+                d5.columns = d5.columns.get_level_values(0)
+            d5 = d5.dropna(subset=["Open", "High", "Low", "Close", "Volume"])
+            if len(d5) >= 30:
+                med_vol = float(d5["Volume"].rolling(30, min_periods=10).median().iloc[-1])
+                recent = d5.tail(36)
+                for _, row in recent.iterrows():
+                    v = float(row["Volume"])
+                    if med_vol > 0 and v >= med_vol * 2.2:
+                        block_count += 1
+                        bar_range = max(float(row["High"] - row["Low"]), 1e-6)
+                        close_loc = (((float(row["Close"]) - float(row["Low"])) - (float(row["High"]) - float(row["Close"]))) / bar_range)
+                        net_block_delta += close_loc * (v / med_vol)
+
+        dd = yf.download(proxy_ticker, period="2mo", interval="1d", progress=False, auto_adjust=False)
+        if dd is not None and not dd.empty:
+            if isinstance(dd.columns, pd.MultiIndex):
+                dd.columns = dd.columns.get_level_values(0)
+            dd = dd.dropna(subset=["High", "Low", "Close", "Volume"]).tail(20)
+            if len(dd) >= 15:
+                hl = (dd["High"] - dd["Low"]).replace(0, np.nan)
+                mfm = ((dd["Close"] - dd["Low"]) - (dd["High"] - dd["Close"])) / hl
+                mfv = mfm.fillna(0.0) * dd["Volume"]
+                vol_sum = float(dd["Volume"].sum())
+                if vol_sum > 0:
+                    cmf_20 = round(float(mfv.sum()) / vol_sum, 3)
+
+        dpx_score = round(np.clip(net_block_delta * 4.0 + cmf_20 * 60.0, -50.0, 50.0), 1)
+        if dpx_score >= 12.0:
+            block_bias = "BULLISH_ACCUMULATION"
+        elif dpx_score <= -12.0:
+            block_bias = "BEARISH_DISTRIBUTION"
+    except Exception as e:
+        print(f"Dark pool flow warning ({proxy_ticker}): {e!r}")
+
+    return {
+        "dpx_score": dpx_score,
+        "block_bias": block_bias,
+        "block_prints_3h": block_count,
+        "cmf_20": cmf_20,
+        "finra_off_exchange_shares": finra.get("finra_off_exchange_shares"),
+        "finra_week": finra.get("finra_week"),
+    }
+
+
+# ==============================================================================
+# 3. MAJOR MARKET MOVE & CATALYST SCANNER
+# ==============================================================================
+
+def fetch_macro_headlines(query: str) -> list:
     headlines = []
     try:
-        if region == "US" and FINNHUB_API_KEY:
-            today = datetime.utcnow().strftime("%Y-%m-%d")
-            frm = (datetime.utcnow() - timedelta(days=3)).strftime("%Y-%m-%d")
-            r = requests.get("https://finnhub.io/api/v1/company-news",
-                             params={"symbol": ticker, "from": frm, "to": today, "token": FINNHUB_API_KEY}, timeout=8)
-            if r.status_code == 200:
-                tk = ticker.upper()
-                for a in r.json():
-                    title = (a.get("headline") or "").strip()
-                    related = [x.strip().upper() for x in (a.get("related") or "").split(",") if x.strip()]
-                    about_it = (tk in related and len(related) <= 3) or re.search(rf"\b{re.escape(tk)}\b", title, re.I)
-                    if title and about_it and title not in headlines:
-                        headlines.append(title)
-                    if len(headlines) >= 4:
-                        break
-        else:
-            for item in (yf.Ticker(ticker).news or [])[:5]:
-                title = (item.get("content") or {}).get("title") or item.get("title")
-                if title:
-                    headlines.append(title.strip())
+        url = f"https://news.google.com/rss/search?q={requests.utils.quote(query)}&hl=en-GB&gl=GB&ceid=GB:en"
+        xml = requests.get(url, headers=UA, timeout=8).text
+        titles = re.findall(r"<title><!\[CDATA\[(.*?)\]\]></title>|<title>(.*?)</title>", xml)
+        for cdata, plain in titles[1:7]:
+            t = (cdata or plain or "").strip()
+            if t and "Google News" not in t:
+                headlines.append(t)
     except Exception as e:
-        print(f"News error {ticker}: {e!r}")
-    return headlines[:4]
+        print(f"Headline fetch warning ({query}): {e!r}")
+    return headlines[:5]
+
+
+def analyze_market_setup(mkt: dict, scan_log: list) -> dict | None:
+    spot_sym = mkt["yf_spot"]
+    proxy_sym = mkt["yf_proxy"]
+    key = mkt["key"]
+
+    try:
+        dd = yf.download(spot_sym, period="3mo", interval="1d", progress=False, auto_adjust=False)
+        d15 = yf.download(spot_sym, period="7d", interval="15m", progress=False, auto_adjust=False)
+        if dd is None or dd.empty or d15 is None or d15.empty:
+            msg = f"  • {key} ({spot_sym}): missing yfinance data"
+            print(msg)
+            scan_log.append(msg)
+            return None
+        if isinstance(dd.columns, pd.MultiIndex):
+            dd.columns = dd.columns.get_level_values(0)
+        if isinstance(d15.columns, pd.MultiIndex):
+            d15.columns = d15.columns.get_level_values(0)
+
+        dd = dd.dropna(subset=["High", "Low", "Close"])
+        d15 = d15.dropna(subset=["High", "Low", "Close"])
+        if len(dd) < 25 or len(d15) < 20:
+            msg = f"  • {key}: insufficient bars (1d={len(dd)}, 15m={len(d15)})"
+            print(msg)
+            scan_log.append(msg)
+            return None
+
+        spot = float(d15["Close"].iloc[-1])
+        today_utc = datetime.now(timezone.utc).date()
+        last_d_date = dd.index[-1].date()
+        prev_close = float(dd["Close"].iloc[-2]) if last_d_date == today_utc else float(dd["Close"].iloc[-1])
+
+        pc = dd["Close"].shift(1)
+        tr = pd.concat([dd["High"] - dd["Low"], (dd["High"] - pc).abs(), (dd["Low"] - pc).abs()], axis=1).max(axis=1)
+        atr_14 = float(tr.rolling(14).mean().iloc[-1])
+        if atr_14 <= 0:
+            return None
+
+        move_pts = spot - prev_close
+        move_atr = move_pts / atr_14
+        ema20_15m = float(d15["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+        ema50_15m = float(d15["Close"].ewm(span=50, adjust=False).mean().iloc[-1])
+        sma20_d = float(dd["Close"].rolling(20).mean().iloc[-1])
+
+        if abs(move_atr) < MIN_MOVE_ATR:
+            msg = f"  • {key}: move {move_atr:+.2f}x ATR < threshold {MIN_MOVE_ATR}x (spot={spot:.4g}, prev={prev_close:.4g})"
+            print(msg)
+            scan_log.append(msg)
+            return None
+
+        if move_atr >= MIN_MOVE_ATR and spot > ema20_15m and ema20_15m >= ema50_15m * 0.998:
+            option_type = "CALL"
+        elif move_atr <= -MIN_MOVE_ATR and spot < ema20_15m and ema20_15m <= ema50_15m * 1.002:
+            option_type = "PUT"
+        else:
+            msg = f"  • {key}: move {move_atr:+.2f}x ATR failed 15m EMA20/50 trend filter (spot={spot:.4g}, ema20={ema20_15m:.4g}, ema50={ema50_15m:.4g})"
+            print(msg)
+            scan_log.append(msg)
+            return None
+
+        iv_meta = compute_iv_metrics(proxy_sym, mkt["yf_iv"])
+        dp_meta = compute_dark_pool_flow(proxy_sym)
+        headlines = fetch_macro_headlines(mkt["news_query"])
+
+        if option_type == "CALL" and dp_meta["block_bias"] == "BEARISH_DISTRIBUTION":
+            msg = f"  • {key} CALL: blocked by Dark Pool {dp_meta['block_bias']} (DPX={dp_meta['dpx_score']})"
+            print(msg)
+            scan_log.append(msg)
+            return None
+        if option_type == "PUT" and dp_meta["block_bias"] == "BULLISH_ACCUMULATION":
+            msg = f"  • {key} PUT: blocked by Dark Pool {dp_meta['block_bias']} (DPX={dp_meta['dpx_score']})"
+            print(msg)
+            scan_log.append(msg)
+            return None
+
+        score = min(abs(move_atr) * 32.0, 45.0)
+        if (option_type == "CALL" and spot > sma20_d) or (option_type == "PUT" and spot < sma20_d):
+            score += 15.0
+        if (option_type == "CALL" and dp_meta["block_bias"] == "BULLISH_ACCUMULATION") or (
+            option_type == "PUT" and dp_meta["block_bias"] == "BEARISH_DISTRIBUTION"
+        ):
+            score += 20.0
+        if iv_meta["iv_rank"] < 40.0:
+            score += 15.0
+        elif iv_meta["iv_rank"] > 75.0:
+            score -= 10.0
+        if headlines:
+            score += 5.0
+
+        msg = (
+            f"  ✅ {key} {option_type}: QUALIFIED (score={score:.1f}, move={move_atr:+.2f}x ATR, "
+            f"IV_Rank={iv_meta['iv_rank']}, DPX={dp_meta['dpx_score']} [{dp_meta['block_bias']}])"
+        )
+        print(msg)
+        scan_log.append(msg)
+
+        return {
+            "key": mkt["key"],
+            "name": mkt["name"],
+            "asset_class": mkt["asset_class"],
+            "ig_queries": mkt["ig_queries"],
+            "strike_step": mkt["strike_step"],
+            "spot": round(spot, 4 if spot < 10 else 2),
+            "move_atr": round(move_atr, 2),
+            "atr_14": round(atr_14, 4 if atr_14 < 1 else 2),
+            "option_type": option_type,
+            "score": round(score, 1),
+            "iv": iv_meta,
+            "dark_pool": dp_meta,
+            "headlines": headlines,
+        }
+    except Exception as e:
+        msg = f"  • {key}: scan error {e!r}"
+        print(msg)
+        scan_log.append(msg)
+        return None
 
 
 def _call_ai(prompt: str, max_tokens: int = 200) -> str:
+    # 1) Groq Free Tier (2026 active models: openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b)
     if GROQ_API_KEY:
         try:
             from groq import Groq
-            out = Groq(api_key=GROQ_API_KEY).chat.completions.create(
-                model=GROQ_MODEL, messages=[{"role": "user", "content": prompt}], temperature=0.2, max_tokens=max_tokens)
-            text = (out.choices[0].message.content or "").strip()
-            if text:
-                return text
+            client = Groq(api_key=GROQ_API_KEY)
+            seen = set()
+            for model_id in GROQ_FREE_MODELS:
+                if not model_id or model_id in seen:
+                    continue
+                seen.add(model_id)
+                try:
+                    out = client.chat.completions.create(
+                        model=model_id,
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=0.2,
+                        max_tokens=max_tokens,
+                    )
+                    txt = (out.choices[0].message.content or "").strip()
+                    if txt:
+                        return txt
+                except Exception as inner_e:
+                    print(f"Groq ({model_id}) skipped: {type(inner_e).__name__}")
         except Exception as e:
-            print(f"Groq failed: {e!r}")
+            print(f"Groq init warning: {type(e).__name__}")
+
+    # 2) Gemini fallback (only if Groq fails)
     if GEMINI_API_KEY:
         try:
             import google.generativeai as genai
             genai.configure(api_key=GEMINI_API_KEY)
-            text = (genai.GenerativeModel(GEMINI_MODEL).generate_content(prompt).text or "").strip()
-            if text:
-                return text
+            txt = (genai.GenerativeModel(GEMINI_MODEL).generate_content(prompt).text or "").strip()
+            if txt:
+                return txt
         except Exception as e:
-            print(f"Gemini failed: {e!r}")
+            print(f"Gemini fallback skipped: {type(e).__name__}")
+
     return ""
 
 
-def ai_commentary(c: dict, headlines: list) -> str:
+def ai_validate_option_catalyst(setup: dict) -> tuple[bool, str]:
     prompt = (
-        f"You are a concise intraday trading analyst. {c['ticker']} ({c['sector']}) setup: {c['side']}. "
-        f"Price {c['price']:.2f}, VWAP {c['vwap']:.2f}, daily RSI {c['rsi']}, relative volume {c['rel_vol']}x, "
-        f"gap {c['gap_pct']}%. Signals: {', '.join(c['why']) or 'none'}.\n"
-        f"Recent headlines: {' | '.join(headlines) or 'none found'}\n\n"
-        "Write 2 short sentences explaining the technical setup and key risk. No HTML, no disclaimers."
+        f"Evaluate a LONG weekly {setup['option_type']} option on {setup['name']} ({setup['asset_class']}).\n"
+        f"Spot: {setup['spot']} | Move: {setup['move_atr']:+.2f}x ATR | "
+        f"IV: {setup['iv']['effective_iv']}% (IV Rank {setup['iv']['iv_rank']}/100, {setup['iv']['iv_regime']}) | "
+        f"Dark Pool: {setup['dark_pool']['block_bias']} (DPX {setup['dark_pool']['dpx_score']}, CMF20 {setup['dark_pool']['cmf_20']}).\n"
+        f"Headlines: {' | '.join(setup['headlines'][:3]) or 'Technical breakout'}\n\n"
+        "Reply starting with 'APPROVE:' or 'SKIP:' followed by 1 concise sentence."
     )
-    text = _call_ai(prompt, max_tokens=200)
-    return text if text else "Rule-based setup: " + ", ".join(c["why"]) + "."
+    txt = _call_ai(prompt, max_tokens=140)
+    if not txt:
+        return True, f"APPROVE: {setup['move_atr']:+.2f}x ATR move aligned with {setup['dark_pool']['block_bias']} and IV Rank {setup['iv']['iv_rank']}."
+    return txt.upper().startswith("APPROVE"), txt
 
 
-def ai_position_check(ticker: str, direction: str, open_lvl: float, curr_lvl: float, stop_lvl, limit_lvl, headlines: list) -> tuple[bool, str]:
-    move_pct = ((curr_lvl - open_lvl) / open_lvl * 100.0) if open_lvl else 0.0
-    signed_move = move_pct if direction == "BUY" else -move_pct
+# ==============================================================================
+# 4. IG CFD WEEKLY OPTION EPIC RESOLVER & LIVE EXECUTION
+# ==============================================================================
 
-    prompt = (
-        f"You are a risk surveillance analyst auditing an active {direction} spread bet on {ticker}.\n"
-        f"Entry level: {open_lvl}, Current level: {curr_lvl} (directional move: {signed_move:+.2f}%), "
-        f"Stop: {stop_lvl}, Limit: {limit_lvl}.\n"
-        f"Latest headlines: {' | '.join(headlines) or 'No breaking news'}\n\n"
-        "Start your reply with exactly 'HEALTHY:' or 'AT_RISK:'. "
-        "Then write 1 concise sentence assessing if any headline or price action threatens the trade thesis. No HTML."
-    )
-    text = _call_ai(prompt, max_tokens=140)
-    if not text:
-        return False, f"HEALTHY: No adverse news detected (move {signed_move:+.2f}%)."
-
-    at_risk = text.upper().startswith("AT_RISK")
-    return at_risk, text
-
-
-def infer_ticker_from_epic(epic: str, market_name: str = "") -> tuple[str, str]:
-    parts = (epic or "").split(".")
-    symbol = parts[2].upper() if len(parts) >= 3 else ""
-    is_uk = (
-        epic.startswith(("KA.", "KB.", "IX."))
-        or "UK" in epic.upper()
-        or "PLC" in (market_name or "").upper()
-        or "LSE" in (market_name or "").upper()
-    )
-    region = "UK" if is_uk else "US"
-    ticker = f"{symbol}.L" if (region == "UK" and symbol and not symbol.endswith(".L")) else symbol
-    return ticker, region
-
-
-def pick_diversified(cands: list, n: int) -> list:
-    picks, sectors = [], {}
-    mega = 0
-    for c in cands:
-        if sectors.get(c["sector"], 0) >= MAX_PER_SECTOR and c["sector"] != "Unknown":
-            continue
-        if c["ticker"] in MEGA_CAPS and mega >= MEGA_CAP_CAP:
-            continue
-        picks.append(c)
-        sectors[c["sector"]] = sectors.get(c["sector"], 0) + 1
-        mega += c["ticker"] in MEGA_CAPS
-        if len(picks) >= n:
-            return picks
-    for c in cands:
-        if c not in picks and not (c["ticker"] in MEGA_CAPS and mega >= MEGA_CAP_CAP):
-            picks.append(c)
-            mega += c["ticker"] in MEGA_CAPS
-        if len(picks) >= n:
-            break
-    return picks[:n]
-
-
-def build_spread_bet_plan(c: dict, cfg: dict, region: str) -> dict:
-    sign = 1 if c["side"] == "LONG" else -1
-    pts_mult = cfg["pts_per_unit"]
-
-    price_pts = c["price"] * pts_mult
-    risk_pts = max(1.0, 0.4 * c["atr"] * pts_mult)
-
-    entry_lo_pts = price_pts * 0.999
-    entry_hi_pts = price_pts * 1.001
-    sl_pts_level = price_pts - sign * risk_pts
-    tp_pts_level = price_pts + sign * 2.0 * risk_pts
-
-    uk_stake = float(os.getenv("UK_STAKE_GBP_PER_PT", "1.0"))
-    stake = 0.24 if region == "US" else uk_stake
-
-    return {
-        "entry_lo": round(entry_lo_pts, 1),
-        "entry_hi": round(entry_hi_pts, 1),
-        "sl_level": round(sl_pts_level, 1),
-        "tp_level": round(tp_pts_level, 1),
-        "risk_pts": round(risk_pts, 1),
-        "stake": stake,
-    }
-
-
-def resolve_spread_bet_epic(ig_service: IGService, ticker: str, region: str) -> dict | None:
-    clean = ticker.replace(".L", "").upper()
-    try:
-        res = ig_service.search_markets(clean)
-        markets = res.get("markets", []) if isinstance(res, dict) else res.to_dict("records")
-
-        for m in markets:
-            epic = str(m.get("epic", ""))
-            expiry = str(m.get("expiry", ""))
-            instr_type = str(m.get("instrumentType", ""))
-            status = str(m.get("marketStatus", ""))
-
-            if expiry == "DFB" and "SHARES" in instr_type and status == "TRADEABLE":
-                if region == "UK" and ".L" in ticker and ("UK" in epic or "KA." in epic or "LSE" in str(m.get("instrumentName", ""))):
-                    return {"epic": epic, "name": m.get("instrumentName")}
-                if region == "US" and ".L" not in ticker and ("UA." in epic or "UC." in epic or "US" in str(m.get("instrumentName", ""))):
-                    return {"epic": epic, "name": m.get("instrumentName")}
-
-        for m in markets:
-            epic = str(m.get("epic", ""))
-            if str(m.get("expiry", "")) == "DFB" and "SHARES" in str(m.get("instrumentType", "")):
-                return {"epic": epic, "name": m.get("instrumentName")}
-
-    except Exception as e:
-        print(f"⚠️ Market search failed for {ticker}: {e!r}")
-
-    return {
-        "epic": f"KA.D.{clean}.DAILY.IP" if region == "UK" else f"UA.D.{clean}.DAILY.IP",
-        "name": clean,
-    }
-
-
-def connect_ig() -> IGService:
-    ig_service = IGService(IG_USERNAME, IG_PASSWORD, IG_API_KEY, IG_ACC_TYPE)
-    ig_service.create_session()
-
-    if IG_ACC_NUMBER:
+def connect_ig_cfd() -> IGService:
+    ig = IGService(IG_USERNAME, IG_PASSWORD, IG_API_KEY, IG_ACC_TYPE)
+    ig.create_session()
+    if IG_CFD_ACC_NUMBER:
         try:
-            ig_service.switch_account(IG_ACC_NUMBER, default_account=True)
-            print(f"✅ Successfully switched active IG session to Spread Betting account: {IG_ACC_NUMBER}")
+            ig.switch_account(IG_CFD_ACC_NUMBER, default_account=True)
+            print(f"✅ Switched IG session to CFD account: {IG_CFD_ACC_NUMBER}")
         except Exception as e:
             if "accountId-must-be-different" in str(e):
-                print(f"ℹ️ Session is already bound to target account: {IG_ACC_NUMBER}")
+                print(f"ℹ️ Already active on IG CFD account: {IG_CFD_ACC_NUMBER}")
             else:
-                try:
-                    ig_service.switch_account(IG_ACC_NUMBER, default_account=True)
-                    print(f"✅ Switched account via fallback: {IG_ACC_NUMBER}")
-                except Exception as inner_e:
-                    if "accountId-must-be-different" in str(inner_e):
-                        print(f"ℹ️ Session is already bound to target account: {IG_ACC_NUMBER}")
-                    else:
-                        print(f"⚠️ Account switch notice: {inner_e}")
-    return ig_service
+                print(f"⚠️ IG account switch note: {e}")
+    return ig
 
 
-def fetch_deal_confirmation(ig_service: IGService, deal_ref: str, ticker: str) -> tuple[str, dict]:
-    if not deal_ref:
-        print(f"⚠️ No dealReference returned for {ticker}")
-        return "UNKNOWN", {}
-    try:
-        conf = ig_service.fetch_deal_by_deal_reference(deal_ref)
-        data = conf.to_dict() if hasattr(conf, "to_dict") and not isinstance(conf, dict) else conf
-        if isinstance(data, dict):
-            status = str(data.get("dealStatus") or data.get("status") or "UNKNOWN").upper()
-            reason = data.get("reason") or ""
-            deal_id = data.get("dealId") or ""
-            pos_status = data.get("status") if "dealStatus" in data else ""
-            print(f"📩 IG Confirm [{ticker} | {deal_ref}]: dealStatus={status} | dealId={deal_id} | status={pos_status} | reason={reason}")
-            return status, data
-        print(f"📩 IG Confirm [{ticker} | {deal_ref}]: {data}")
-        return "UNKNOWN", {}
-    except Exception as e:
-        print(f"⚠️ Could not fetch deal confirmation for {ticker} ({deal_ref}): {e!r}")
-        return "UNKNOWN", {}
+def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
+    spot = float(setup["spot"])
+    step = float(setup["strike_step"])
+    opt_type = setup["option_type"]
+    iv_rank = float(setup["iv"]["iv_rank"])
 
-
-def _extract_min_stop_dist(details) -> float:
-    rules = details.get("dealingRules", {}) if isinstance(details, dict) else getattr(details, "dealingRules", {})
-    raw_min = rules.get("minNormalStopOrLimitDistance", {}) if isinstance(rules, dict) else getattr(rules, "minNormalStopOrLimitDistance", {})
-    if isinstance(raw_min, dict):
-        return float(raw_min.get("value", 5.0))
-    return float(getattr(raw_min, "value", 5.0))
-
-
-def _place_ig_working_order(
-    ig_service: IGService,
-    epic: str,
-    direction: str,
-    entry_pts: float,
-    stake: float,
-    sl_pts: float,
-    tp_pts: float,
-):
-    if REQUIRE_STOP_LOSS and (sl_pts is None or tp_pts is None):
-        raise ValueError(f"Refusing to place order without stop/limit levels on {epic}")
-
-    return ig_service.create_working_order(
-        currency_code="GBP",
-        direction=direction,
-        epic=epic,
-        expiry="DFB",
-        level=entry_pts,
-        order_type="LIMIT",
-        size=round(stake, 2),
-        time_in_force="GOOD_TILL_CANCELLED",
-        guaranteed_stop=False,
-        stop_level=sl_pts,
-        limit_level=tp_pts,
-    )
-
-
-def execute_daily_trades():
-    print("==================================================")
-    print("  🔮 RUNNING DUAL-SESSION SPREAD BETTING EXECUTION")
-    print("==================================================")
-
-    london_hour = datetime.now(ZoneInfo("Europe/London")).hour
-    forced_region = os.getenv("REGION", "").upper()
-
-    if forced_region in REGION_CFG:
-        region = forced_region
+    atm_strike = round(spot / step) * step
+    if iv_rank > 65.0:
+        target_strike = atm_strike + step if opt_type == "CALL" else atm_strike - step
     else:
-        region = "UK" if london_hour < 12 else "US"
+        target_strike = atm_strike
 
-    print(f"🌍 Active Session Region: {region} (London Hour: {london_hour}:00)")
+    strike_str = f"{target_strike:.4f}".rstrip("0").rstrip(".") if step < 1 else str(int(round(target_strike)))
 
-    cfg = REGION_CFG[region]
-    tz = ZoneInfo(cfg["tz"])
-    today = datetime.now(tz).date()
+    expanded_queries = []
+    for base_q in setup["ig_queries"]:
+        for q in (
+            f"{base_q} Weekly {strike_str} {opt_type}",
+            f"{base_q} Weekly {opt_type}",
+            f"{base_q} {strike_str} {opt_type}",
+            f"{base_q} {opt_type}",
+            f"{base_q} Weekly",
+            base_q,
+            base_q.replace("/", ""),
+            base_q.replace("/", " "),
+        ):
+            if q not in expanded_queries:
+                expanded_queries.append(q)
 
-    universe = get_universe(region)
-    shortlist, daily = stage1_shortlist(universe, cfg, today)
-    if not shortlist:
-        print(f"⚠️ No liquid {region} candidates found.")
-        return
+    for query in expanded_queries:
+        try:
+            res = ig.search_markets(query)
+            markets = res.get("markets", []) if isinstance(res, dict) else (res.to_dict("records") if hasattr(res, "to_dict") else [])
+            candidates = []
+            for m in markets:
+                epic = str(m.get("epic", ""))
+                name = str(m.get("instrumentName", ""))
+                instr_type = str(m.get("instrumentType", ""))
+                status = str(m.get("marketStatus", ""))
+                expiry = str(m.get("expiry", ""))
 
-    intraday = batch_download(shortlist, chunk_size=30, period="10d", interval="5m", prepost=False)
-    scored = []
-    for t in shortlist:
-        if t in intraday and t in daily:
-            try:
-                r = score_intraday(t, intraday[t], daily[t], today, universe.get(t, "Unknown"))
-                if r:
-                    scored.append(r)
-            except Exception as e:
-                print(f"Score error {t}: {e!r}")
+                if status and status not in ("TRADEABLE", "EDITS_ONLY", "ON_AUCTION"):
+                    continue
+                is_opt = ("OPT" in instr_type.upper()) or epic.startswith("OP.") or ("OPTION" in name.upper())
+                if not is_opt:
+                    continue
 
-    if not scored:
-        print(f"⚠️ No intraday data available for {region} today.")
-        return
+                opt_match = (
+                    (opt_type in name.upper())
+                    or (f".{opt_type[0]}." in epic.upper())
+                    or (f"{opt_type[0]}." in epic.upper())
+                )
+                if not opt_match:
+                    continue
 
-    scored.sort(key=lambda r: (r["score"], r["rel_vol"]), reverse=True)
+                # Strictly exclude daily options and DFB contracts so only weekly options are selected
+                name_up = name.upper()
+                epic_up = epic.upper()
+                exp_up = expiry.upper()
+                if "DAILY" in name_up or "DAILY" in epic_up or exp_up == "DFB":
+                    continue
+                if "WEEK" not in name_up and "WK" not in epic_up and "WEEK" not in epic_up:
+                    continue
 
-    clean = []
-    for r in scored[:25]:
-        heads = fetch_news(r["ticker"], region)
-        if any(SHOCK_RE.search(h) for h in heads):
-            print(f"Dropped {r['ticker']} (shock headline)")
-            continue
-        r["_news"] = heads
-        clean.append(r)
+                nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", name.replace(",", ""))]
+                strike_diff = min([abs(n - target_strike) for n in nums], default=999999.0)
+                status_rank = 0 if status == "TRADEABLE" else 1
+                candidates.append((status_rank, strike_diff, m))
 
-    candidates = pick_diversified(clean, 8)
-    print(f"📋 Ranked {region} Candidates: {[p['ticker'] for p in candidates]}")
+            if candidates:
+                candidates.sort(key=lambda x: (x[0], x[1]))
+                best = candidates[0][2]
+                return {
+                    "epic": best.get("epic"),
+                    "name": best.get("instrumentName"),
+                    "expiry": best.get("expiry"),
+                    "target_strike": target_strike,
+                }
+        except Exception as e:
+            print(f"IG option search warning ({query}): {e!r}")
+    return None
 
-    if not candidates:
-        return
 
-    if not IG_USERNAME or not IG_PASSWORD or not IG_API_KEY:
-        print("❌ IG API credentials missing.")
-        return
-
+def _place_ig_option_order(ig: IGService, epic: str, expiry: str, size: float, snap: dict):
+    """
+    Places a BUY order on an IG weekly option epic.
+    Tries MARKET open position first; if IG returns
+    `error.trading.otc.market-orders.not-supported-for-epic`, falls back to a
+    working LIMIT order at the current offer/bid price.
+    """
+    exp_val = expiry if expiry and expiry != "-" else "DFB"
     try:
-        ig_service = connect_ig()
-    except Exception as e:
-        print(f"❌ Failed to connect to IG API: {e}")
-        return
+        return ig.create_open_position(
+            currency_code="GBP",
+            direction="BUY",
+            epic=epic,
+            expiry=exp_val,
+            force_open=True,
+            guaranteed_stop=False,
+            level=None,
+            limit_distance=None,
+            limit_level=None,
+            order_type="MARKET",
+            quote_id=None,
+            size=size,
+            stop_distance=None,
+            stop_level=None,
+            trailing_stop=False,
+            trailing_stop_increment=None,
+        )
+    except IGException as e:
+        err_str = str(e)
+        if "market-orders.not-supported-for-epic" not in err_str:
+            raise
+        offer = float(snap.get("offer") or 0.0)
+        bid = float(snap.get("bid") or 0.0)
+        limit_px = offer if offer > 0 else bid
+        if limit_px <= 0:
+            raise
+        print(f"ℹ️ MARKET order unsupported on {epic}; placing working LIMIT order @ {limit_px} (expiry={exp_val})...")
+        return ig.create_working_order(
+            currency_code="GBP",
+            direction="BUY",
+            epic=epic,
+            expiry=exp_val,
+            level=limit_px,
+            order_type="LIMIT",
+            size=size,
+            time_in_force="GOOD_TILL_CANCELLED",
+            guaranteed_stop=False,
+            stop_level=None,
+            limit_level=None,
+        )
+
+
+def execute_weekly_options():
+    print("==================================================")
+    print(f"  🎯 IG CFD ({IG_ACC_TYPE}) — WEEKLY OPTIONS (LIVE EXECUTION)")
+    print(f"  Min Move ATR: {MIN_MOVE_ATR}x | Max Premium: £{MAX_PREMIUM_PER_TRADE_GBP:.2f}")
+    print("==================================================")
 
     state = load_state()
-    today_str = datetime.utcnow().strftime("%Y-%m-%d")
-
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     if state.get("date") != today_str:
-        state = {"date": today_str, "counts": {"UK": 0, "US": 0}, "active_orders": {}, "risk_alerts": {}}
+        state = {
+            "date": today_str,
+            "trades_today": 0,
+            "realized_pl_today": 0.0,
+            "ticker_loss_history": state.get("ticker_loss_history", {}),
+            "active_options": state.get("active_options", {}),
+            "risk_alerts": {},
+        }
 
-    region_count = state.setdefault("counts", {}).get(region, 0)
-    if region_count >= MAX_TRADES_PER_REGION:
-        print(f"🛑 Daily limit of {MAX_TRADES_PER_REGION} {region} spread bets already reached.")
+    if float(state.get("realized_pl_today", 0.0)) <= -abs(MAX_DAILY_LOSS_GBP):
+        print(f"🛑 Daily loss circuit breaker active (£{state['realized_pl_today']:+.2f}); halting new option entries.")
+        save_state(state)
         return
 
-    for pick in candidates:
-        if state["counts"][region] >= MAX_TRADES_PER_REGION:
-            break
+    if int(state.get("trades_today", 0)) >= MAX_DAILY_OPTION_TRADES:
+        print(f"🛑 Daily option trade limit ({MAX_DAILY_OPTION_TRADES}) reached for {today_str}.")
+        save_state(state)
+        return
 
-        ticker = pick["ticker"]
-        market_info = resolve_spread_bet_epic(ig_service, ticker, region)
-        if not market_info:
-            print(f"⚠️ No tradeable DFB spread bet market found on IG for {ticker}, skipping...")
+    scan_log = []
+    setups = []
+    for mkt in MARKETS:
+        locked, reason = _is_market_locked(state, mkt["key"])
+        if locked:
+            msg = f"  🧊 {mkt['key']}: {reason}"
+            print(msg)
+            scan_log.append(msg)
             continue
+        s = analyze_market_setup(mkt, scan_log)
+        if s:
+            setups.append(s)
 
-        epic = market_info["epic"]
-        if epic in state["active_orders"]:
-            print(f"🔁 Skipping {ticker} ({epic}): Already processed today.")
-            continue
+    setups.sort(key=lambda x: x["score"], reverse=True)
+    print(f"📊 Qualified Major Market Setups ({len(setups)}): {[(s['key'], s['option_type'], s['score']) for s in setups]}")
 
-        try:
-            details = ig_service.fetch_market_by_epic(epic)
-            min_stop_dist = _extract_min_stop_dist(details)
-        except Exception as e:
-            print(f"⚠️ Could not fetch dealing rules for {epic} ({e}), skipping...")
-            continue
-
-        plan = build_spread_bet_plan(pick, cfg, region)
-        direction = "BUY" if pick["side"] == "LONG" else "SELL"
-        sign = 1 if direction == "BUY" else -1
-
-        entry_pts = round(plan["entry_lo"] if direction == "BUY" else plan["entry_hi"], 1)
-        stake = plan["stake"]
-
-        if region == "UK":
-            # UK-only wider buffer & strict stop/limit ordering; never strip stops
-            risk_pts = max(plan["risk_pts"], min_stop_dist * 2.5, entry_pts * 0.02, 10.0)
-            sl_pts = round(entry_pts - sign * risk_pts, 1)
-            tp_pts = round(entry_pts + sign * 2.0 * risk_pts, 1)
-
-            valid_levels = (sl_pts < entry_pts < tp_pts) if direction == "BUY" else (tp_pts < entry_pts < sl_pts)
-            if not valid_levels:
-                print(f"⛔ Invalid UK SL/TP order for {ticker} ({epic}): entry={entry_pts}, sl={sl_pts}, tp={tp_pts}; skipping.")
-                continue
-        else:
-            risk_pts = max(plan["risk_pts"], min_stop_dist * 1.1)
-            sl_pts = round(entry_pts - sign * risk_pts, 1)
-            tp_pts = round(entry_pts + sign * 2.0 * risk_pts, 1)
-
-        commentary = ai_commentary(pick, pick.get("_news", []))
-
-        try:
-            print(f"Attempting IG Spread Bet for {ticker} ({epic}) | {direction} £{stake}/pt @ {entry_pts} pts (SL={sl_pts}, TP={tp_pts})...")
-            response = _place_ig_working_order(
-                ig_service=ig_service,
-                epic=epic,
-                direction=direction,
-                entry_pts=entry_pts,
-                stake=stake,
-                sl_pts=sl_pts,
-                tp_pts=tp_pts,
+    if not setups:
+        save_state(state)
+        if DISCORD_SCAN_HEARTBEAT:
+            summary_lines = "\n".join(scan_log[:8])
+            post_discord(
+                "IG CFD Weekly Options Bot",
+                f"📡 **Weekly Options Scan ({today_str})** — `0` setups cleared `{MIN_MOVE_ATR}x ATR` + Dark Pool filter:\n{summary_lines}",
             )
+        return
 
-            deal_ref = response.get("dealReference") if isinstance(response, dict) else getattr(response, "dealReference", None)
+    if not (IG_USERNAME and IG_PASSWORD and IG_API_KEY):
+        print("❌ IG credentials missing.")
+        return
 
-            if region == "UK":
-                deal_status, _ = fetch_deal_confirmation(ig_service, deal_ref, ticker)
-                if deal_status == "REJECTED":
-                    print(f"⛔ UK spread bet rejected by IG for {ticker} ({epic}); skipping without stripping stop loss.")
-                    continue
-            else:
-                fetch_deal_confirmation(ig_service, deal_ref, ticker)
+    ig = connect_ig_cfd()
 
-            state["active_orders"][epic] = {
+    placed_count = 0
+    for setup in setups:
+        if int(state.get("trades_today", 0)) >= MAX_DAILY_OPTION_TRADES:
+            break
+        if setup["key"] in state.get("active_options", {}):
+            print(f"🔁 Already holding/processed option on {setup['key']}.")
+            continue
+
+        approved, ai_note = ai_validate_option_catalyst(setup)
+        if not approved:
+            print(f"🤖 AI skipped {setup['key']} {setup['option_type']}: {ai_note}")
+            continue
+
+        iv_rank = float(setup["iv"]["iv_rank"])
+        budget_gbp = MAX_PREMIUM_PER_TRADE_GBP * (0.5 if iv_rank > 65.0 else 1.0)
+
+        opt_mkt = resolve_weekly_option_epic(ig, setup)
+        if not opt_mkt or not opt_mkt.get("epic"):
+            print(f"⚠️ No tradeable IG weekly option epic found for {setup['name']} {setup['option_type']}.")
+            continue
+
+        epic = opt_mkt["epic"]
+        try:
+            details = ig.fetch_market_by_epic(epic)
+            snap = details.get("snapshot", {}) if isinstance(details, dict) else getattr(details, "snapshot", {})
+            offer = float(snap.get("offer") or 0.0)
+            if offer <= 0:
+                print(f"⚠️ Invalid option ask/offer price ({offer}) on {epic}; skipping.")
+                continue
+
+            min_size = 0.1
+            size = round(max(min_size, budget_gbp / offer), 2)
+            est_premium_gbp = round(size * offer, 2)
+            if est_premium_gbp > MAX_PREMIUM_PER_TRADE_GBP * 1.1:
+                print(f"⛔ Option premium £{est_premium_gbp:.2f} exceeds £{MAX_PREMIUM_PER_TRADE_GBP:.2f} cap on {epic}; skipping.")
+                continue
+
+            resp = _place_ig_option_order(
+                ig=ig,
+                epic=epic,
+                expiry=opt_mkt.get("expiry") or "-",
+                size=size,
+                snap=snap,
+            )
+            deal_ref = resp.get("dealReference") if isinstance(resp, dict) else getattr(resp, "dealReference", None)
+
+            state["active_options"][setup["key"]] = {
+                "key": setup["key"],
+                "name": setup["name"],
+                "epic": epic,
+                "option_name": opt_mkt.get("name"),
+                "option_type": setup["option_type"],
+                "size": size,
+                "entry_premium_pts": offer,
+                "max_risk_gbp": est_premium_gbp,
                 "dealReference": deal_ref,
-                "ticker": ticker,
-                "region": region,
-                "side": pick["side"],
-                "stopLevel": sl_pts,
-                "limitLevel": tp_pts,
-                "timestamp": datetime.utcnow().isoformat(),
+                "opened_at": datetime.now(timezone.utc).isoformat(),
             }
-            state["counts"][region] += 1
-            print(f"🚀 Placed IG {region} Spread Bet for {ticker} ({epic}) | Ref: {deal_ref}")
+            state["trades_today"] = int(state.get("trades_today", 0)) + 1
+            placed_count += 1
 
-            if DISCORD_WEBHOOK_URL:
-                requests.post(
-                    DISCORD_WEBHOOK_URL,
-                    json={
-                        "username": cfg["bot"],
-                        "content": (
-                            f"🎯 **IG {region} Spread Bet Placed**: `{ticker}` ({pick['side']}) | Score: `{pick['score']}/100`\n"
-                            f"• **Stake:** `£{stake:.2f}/pt` | **Entry:** `{entry_pts:.1f} pts` | **SL:** `{sl_pts:.1f}` | **TP:** `{tp_pts:.1f}`\n"
-                            f"• **AI Read:** {commentary}"
-                        ),
-                    },
-                    timeout=10,
-                )
+            msg = (
+                f"🎯 **IG CFD Weekly Option Bought**: `{setup['name']}` **{setup['option_type']}** (`{opt_mkt.get('name')}`)\n"
+                f"• **Size:** `{size}` | **Ask:** `{offer}` | **Max Defined Risk:** `£{est_premium_gbp:.2f}`\n"
+                f"• **IV & Dark Pool:** IV `{setup['iv']['effective_iv']}%` (Rank `{iv_rank}/100`) | "
+                f"DPX `{setup['dark_pool']['dpx_score']}` (`{setup['dark_pool']['block_bias']}`)\n"
+                f"• **AI Catalyst:** {ai_note}"
+            )
+            print(msg)
+            post_discord("IG CFD Weekly Options Bot", msg)
 
         except IGException as e:
-            print(f"⚠️ IG API rejected spread bet for {ticker} ({epic}): {e} (Trying next candidate)")
+            print(f"⚠️ IG rejected option order on {epic}: {e}")
         except Exception as e:
-            print(f"⚠️ Unexpected error placing spread bet for {ticker}: {e!r}")
+            print(f"⚠️ Unexpected option execution error on {epic}: {e!r}")
+
+    if placed_count == 0 and DISCORD_SCAN_HEARTBEAT:
+        post_discord(
+            "IG CFD Weekly Options Bot",
+            f"📡 **Weekly Options Scan ({today_str})** — `{len(setups)}` setup(s) found, `0` orders filled (filtered by AI or IG market status).",
+        )
 
     save_state(state)
 
 
-def monitor_trades():
-    print("==================================================")
-    print("  🔍 RUNNING 5-MIN IG SPREAD BET SURVEILLANCE")
-    print("==================================================")
-
-    if not IG_USERNAME or not IG_PASSWORD or not IG_API_KEY:
-        print("❌ IG API credentials missing.")
-        return
-
-    try:
-        ig_service = connect_ig()
-
-        positions = []
-        try:
-            pos_res = ig_service.fetch_open_positions()
-            if isinstance(pos_res, pd.DataFrame):
-                positions = pos_res.to_dict("records")
-            elif isinstance(pos_res, dict):
-                positions = pos_res.get("positions", [])
-                if isinstance(positions, pd.DataFrame):
-                    positions = positions.to_dict("records")
-            elif isinstance(pos_res, list):
-                positions = pos_res
-        except Exception as e:
-            print(f"⚠️ Positions fetch warning: {e}")
-
-        working = []
-        try:
-            work_res = ig_service.fetch_working_orders()
-            if isinstance(work_res, pd.DataFrame):
-                working = work_res.to_dict("records")
-            elif isinstance(work_res, dict):
-                working = work_res.get("workingOrders", [])
-                if isinstance(working, pd.DataFrame):
-                    working = working.to_dict("records")
-            elif isinstance(work_res, list):
-                working = work_res
-        except Exception as e:
-            print(f"⚠️ Working orders fetch warning: {e}")
-
-        print(f"📊 Status — Working Orders: {len(working)} | Open Positions: {len(positions)}")
-
-        state = load_state()
-        active_orders = state.setdefault("active_orders", {})
-        risk_alerts = state.setdefault("risk_alerts", {})
-        now_utc = datetime.utcnow()
-        state_dirty = False
-
-        # 1. Cancel stale working orders older than 4 hours
-        for order in working:
-            w_data = order.get("workingOrderData", {}) if isinstance(order, dict) else {}
-            deal_id = w_data.get("dealId") or order.get("dealId")
-            epic = w_data.get("epic") or order.get("epic")
-
-            tracked = active_orders.get(epic, {})
-            ts_str = tracked.get("timestamp")
-            if ts_str:
-                created_dt = datetime.fromisoformat(ts_str)
-                age_hours = (now_utc - created_dt).total_seconds() / 3600.0
-                if age_hours > 4.0 and deal_id:
-                    ig_service.delete_working_order(deal_id)
-                    print(f"🗑️ Cancelled stale working order {deal_id} ({epic}) after {age_hours:.1f}h")
-
-        # 2. Audit ALL open positions with stop guard + news + AI risk check
-        for pos in positions:
-            p_data = pos.get("position", {}) if isinstance(pos.get("position"), dict) else pos
-            m_data = pos.get("market", {}) if isinstance(pos.get("market"), dict) else pos
-
-            deal_id = p_data.get("dealId")
-            epic = m_data.get("epic") or p_data.get("epic")
-            market_name = m_data.get("instrumentName", "")
-            direction = p_data.get("direction")
-            size = p_data.get("size")
-            open_lvl = float(p_data.get("level") or p_data.get("openLevel") or 0.0)
-            stop_lvl = p_data.get("stopLevel")
-            limit_lvl = p_data.get("limitLevel")
-
-            bid = float(m_data.get("bid") or open_lvl)
-            offer = float(m_data.get("offer") or open_lvl)
-            curr_lvl = bid if direction == "BUY" else offer
-
-            tracked = active_orders.get(epic)
-            if tracked:
-                ticker = tracked.get("ticker")
-                region = tracked.get("region", "US")
-            else:
-                ticker, region = infer_ticker_from_epic(epic or "", market_name)
-
-            if not ticker:
-                print(f"⚠️ Could not resolve ticker for position {deal_id} ({epic}), skipping...")
-                continue
-
-            # Guard against any open position missing a stop loss
-            if REQUIRE_STOP_LOSS and (stop_lvl is None or float(stop_lvl or 0) <= 0):
-                sign = 1 if direction == "BUY" else -1
-                fallback_dist = max(curr_lvl * 0.02, 10.0)
-                computed_sl = round(curr_lvl - sign * fallback_dist, 1)
-                stop_attached = False
-                try:
-                    ig_service.update_open_position(
-                        limit_level=limit_lvl,
-                        stop_level=computed_sl,
-                        deal_id=deal_id,
-                    )
-                    stop_lvl = computed_sl
-                    stop_attached = True
-                    print(f"🛡️ Attached missing stop loss ({computed_sl}) to open position {ticker} ({deal_id}).")
-                except Exception as sl_err:
-                    print(f"⚠️ Could not attach stop loss to {ticker} ({deal_id}): {sl_err!r}")
-
-                if not stop_attached:
-                    close_dir = "SELL" if direction == "BUY" else "BUY"
-                    ig_service.close_open_position(
-                        deal_id=deal_id,
-                        direction=close_dir,
-                        epic=None,
-                        expiry=None,
-                        order_type="MARKET",
-                        size=size,
-                    )
-                    print(f"🚨 Closed unprotected position {ticker} ({deal_id}) because no stop loss could be set.")
-                    if DISCORD_WEBHOOK_URL:
-                        requests.post(
-                            DISCORD_WEBHOOK_URL,
-                            json={
-                                "username": "IG Risk Guard",
-                                "content": f"🚨 **PROTECTIVE EXIT**: Closed `{ticker}` ({direction}) because it had no active stop loss and attaching one failed.",
-                            },
-                            timeout=10,
-                        )
-                    continue
-
-            heads = fetch_news(ticker, region)
-
-            # Hard shock-news emergency exit
-            if any(SHOCK_RE.search(h) for h in heads):
-                close_dir = "SELL" if direction == "BUY" else "BUY"
-                ig_service.close_open_position(
-                    deal_id=deal_id,
-                    direction=close_dir,
-                    epic=None,
-                    expiry=None,
-                    order_type="MARKET",
-                    size=size,
-                )
-                print(f"🚨 Shock news detected for {ticker}! Closed spread bet {deal_id} immediately.")
-                if DISCORD_WEBHOOK_URL:
-                    requests.post(
-                        DISCORD_WEBHOOK_URL,
-                        json={
-                            "username": "IG Risk Guard",
-                            "content": f"🚨 **EMERGENCY EXIT**: Closed `{ticker}` ({direction}) due to breaking shock headline: *{heads[0]}*",
-                        },
-                        timeout=10,
-                    )
-                continue
-
-            # AI position health & risk assessment
-            at_risk, ai_verdict = ai_position_check(
-                ticker=ticker,
-                direction=direction,
-                open_lvl=open_lvl,
-                curr_lvl=curr_lvl,
-                stop_lvl=stop_lvl,
-                limit_lvl=limit_lvl,
-                headlines=heads,
-            )
-            icon = "⚠️" if at_risk else "✅"
-            print(f"{icon} [{ticker} | {direction} £{size}/pt @ {open_lvl} -> {curr_lvl}] {ai_verdict}")
-
-            # Throttle Discord risk warnings to at most once per hour per deal_id
-            if at_risk and DISCORD_WEBHOOK_URL:
-                last_alert_str = risk_alerts.get(deal_id)
-                should_alert = True
-                if last_alert_str:
-                    mins_since = (now_utc - datetime.fromisoformat(last_alert_str)).total_seconds() / 60.0
-                    should_alert = mins_since >= 60.0
-
-                if should_alert:
-                    requests.post(
-                        DISCORD_WEBHOOK_URL,
-                        json={
-                            "username": "IG Risk Guard",
-                            "content": (
-                                f"⚠️ **AI Position Risk Warning**: `{ticker}` ({direction} `£{size}/pt`)\n"
-                                f"• **Entry:** `{open_lvl}` | **Current:** `{curr_lvl}` | **Stop:** `{stop_lvl}`\n"
-                                f"• **Assessment:** {ai_verdict}"
-                            ),
-                        },
-                        timeout=10,
-                    )
-                    risk_alerts[deal_id] = now_utc.isoformat()
-                    state_dirty = True
-
-        if state_dirty:
-            save_state(state)
-
-    except IGException as e:
-        print(f"⚠️ IG API Monitor Error: {e}")
-    except Exception as e:
-        print(f"⚠️ Monitor Error: {e!r}")
-
-
 if __name__ == "__main__":
-    mode = os.getenv("RUN_MODE", "monitor")
-    if mode == "execute_daily":
-        execute_daily_trades()
-    else:
-        monitor_trades()
+    execute_weekly_options()
