@@ -15,7 +15,6 @@ IG_PASSWORD = os.getenv("IG_PASSWORD")
 IG_API_KEY = os.getenv("IG_API_KEY")
 IG_ACC_TYPE = os.getenv("IG_ACC_TYPE", "DEMO")
 IG_CFD_ACC_NUMBER = os.getenv("IG_CFD_ACC_NUMBER") or os.getenv("IG_ACC_NUMBER")
-IG_DRY_RUN = os.getenv("IG_DRY_RUN", "false").lower() in ("1", "true", "yes")
 
 STATE_FILE = "ig_options_state.json"
 MAX_TICKER_LOSSES = int(os.getenv("IG_MAX_TICKER_LOSSES", "2"))
@@ -96,10 +95,6 @@ def monitor_open_options():
     active = state.get("active_options", {})
     if not active:
         print("📭 No active weekly option positions tracked in state.")
-        return
-
-    if IG_DRY_RUN:
-        print("ℹ️ IG_DRY_RUN=true; skipping live IG open-position poll.")
         return
 
     if not (IG_USERNAME and IG_PASSWORD and IG_API_KEY):
