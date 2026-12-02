@@ -86,6 +86,3 @@ jobs:
             git commit -m "chore: update IG options state [skip ci]"
             git push
           fi
-US-only tickers at `15:15`[cite: 14].
-
-Would you like `ig_options_cfd_bot.py` updated to filter UK markets at the `08:45 UK` run and US markets at the `15:15 UK` run?
