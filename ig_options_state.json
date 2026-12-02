@@ -1,1 +1,8 @@
-
+{
+    "date": "2026-12-02",
+    "trades_today": 1,
+    "realized_pl_today": 0.0,
+    "ticker_loss_history": {},
+    "active_options": {},
+    "risk_alerts": {}
+}
