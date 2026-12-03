@@ -1,6 +1,6 @@
 {
     "date": "2026-12-03",
-    "trades_today": 0,
+    "trades_today": 1,
     "realized_pl_today": 0.0,
     "ticker_loss_history": {},
     "active_options": {
@@ -27,6 +27,18 @@
             "max_risk_gbp": 60.0,
             "dealReference": "395SBKBVFH4TYSX",
             "opened_at": "2026-12-02T15:05:12.730089+00:00"
+        },
+        "USTECH": {
+            "key": "USTECH",
+            "name": "US Tech 100",
+            "epic": "OP.D.NAS4.27700C.IP",
+            "option_name": "US Tech 100 27700 Call",
+            "option_type": "CALL",
+            "size": 0.11,
+            "entry_premium_pts": 556.1,
+            "max_risk_gbp": 61.17,
+            "dealReference": "PUNTGLWARU8TYSX",
+            "opened_at": "2026-12-03T16:56:07.237051+00:00"
         }
     },
     "risk_alerts": {}
