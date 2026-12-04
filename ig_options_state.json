@@ -1,6 +1,6 @@
 {
-    "date": "2026-12-03",
-    "trades_today": 1,
+    "date": "2026-12-04",
+    "trades_today": 2,
     "realized_pl_today": 0.0,
     "ticker_loss_history": {
         "EURUSD": {
@@ -32,6 +32,30 @@
             "max_risk_gbp": 61.17,
             "dealReference": "PUNTGLWARU8TYSX",
             "opened_at": "2026-12-03T16:56:07.237051+00:00"
+        },
+        "GOLD": {
+            "key": "GOLD",
+            "name": "Spot Gold",
+            "epic": "OP.D.GC2.3675P.IP",
+            "option_name": "Jan Gold (Feb Fut) 3675 Put",
+            "option_type": "PUT",
+            "size": 0.55,
+            "entry_premium_pts": 108.2,
+            "max_risk_gbp": 59.51,
+            "dealReference": "LUH54PU7TGQTYSB",
+            "opened_at": "2026-12-04T06:48:32.026503+00:00"
+        },
+        "EURUSD": {
+            "key": "EURUSD",
+            "name": "EUR/USD",
+            "epic": "DO.D.EURO.65.IP",
+            "option_name": "Daily EURUSD 10690 PUT",
+            "option_type": "PUT",
+            "size": 14.63,
+            "entry_premium_pts": 4.1,
+            "max_risk_gbp": 59.98,
+            "dealReference": "CEV95R2BSLUTYSB",
+            "opened_at": "2026-12-04T06:48:35.854622+00:00"
         }
     },
     "risk_alerts": {}
