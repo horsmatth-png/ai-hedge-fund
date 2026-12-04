@@ -18,8 +18,9 @@ DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY")
-ALPACA_API_KEY = os.getenv("ALPACA_API_KEY")
-ALPACA_SECRET_KEY = os.getenv("ALPACA_SECRET_KEY")
+ALPACA_API_KEY = (os.getenv("ALPACA_API_KEY") or "").strip()
+ALPACA_SECRET_KEY = (os.getenv("ALPACA_SECRET_KEY") or "").strip()
+ALPACA_PAPER = os.getenv("ALPACA_PAPER", "true").lower() in ("1", "true", "yes")
 
 ACCOUNT_VALUE_GBP = float(os.getenv("ETF_ACCOUNT_VALUE_GBP", "1000.0"))
 MAX_ALLOCATION_PCT = float(os.getenv("ETF_MAX_ALLOCATION_PCT", "0.90"))
@@ -27,6 +28,7 @@ TOP_N_ROTATE = int(os.getenv("ETF_ROTATION_TOP_N", "4"))
 MIN_FLOW_SCORE_ENTER = float(os.getenv("ETF_MIN_FLOW_SCORE_ENTER", "0.20"))
 MIN_ORDER_USD = float(os.getenv("ETF_MIN_ORDER_USD", "25.0"))
 EXECUTE_ALPACA_TRADES = os.getenv("ALPACA_EXECUTE_TRADES", "true").lower() in ("1", "true", "yes")
+QUEUE_WHEN_CLOSED = os.getenv("ALPACA_QUEUE_WHEN_CLOSED", "true").lower() in ("1", "true", "yes")
 STATE_FILE = os.getenv("ETF_ROTATION_STATE_FILE", "alpaca_rotation_state.json")
 
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
@@ -371,6 +373,21 @@ def _call_ai(prompt: str, max_tokens: int = 300) -> str:
     return ""
 
 
+def _connect_alpaca() -> TradingClient | None:
+    if not (ALPACA_API_KEY and ALPACA_SECRET_KEY):
+        print("ALPACA_API_KEY / ALPACA_SECRET_KEY not set; planning trades only.")
+        return None
+    for use_paper in ([ALPACA_PAPER, not ALPACA_PAPER]):
+        try:
+            client = TradingClient(ALPACA_API_KEY, ALPACA_SECRET_KEY, paper=use_paper)
+            _ = client.get_clock()
+            print(f"Connected to Alpaca ({'paper' if use_paper else 'live'}).")
+            return client
+        except Exception as e:
+            print(f"Alpaca auth check ({'paper' if use_paper else 'live'}) failed: {e}")
+    return None
+
+
 def execute_alpaca_rotation(rows: list[dict], fx_rate: float) -> tuple[list[str], list[str], float, bool]:
     budget_gbp = ACCOUNT_VALUE_GBP * MAX_ALLOCATION_PCT
     budget_usd = round(budget_gbp * fx_rate, 2)
@@ -384,14 +401,23 @@ def execute_alpaca_rotation(rows: list[dict], fx_rate: float) -> tuple[list[str]
     orders_log = []
     is_open = False
 
-    if not (ALPACA_API_KEY and ALPACA_SECRET_KEY):
-        print("ALPACA_API_KEY / ALPACA_SECRET_KEY not set; skipping Alpaca execution.")
+    client = _connect_alpaca()
+    if client is None:
+        for sym in target_symbols:
+            orders_log.append(f"PLAN BUY ${per_pos_usd:.2f} {sym} (auth pending)")
         return target_symbols, orders_log, budget_usd, is_open
 
-    client = TradingClient(ALPACA_API_KEY, ALPACA_SECRET_KEY, paper=True)
-    clock = client.get_clock()
-    is_open = bool(getattr(clock, "is_open", False))
-    print(f"Alpaca market is_open={is_open} | budget_usd=${budget_usd:.2f} | per_pos=${per_pos_usd:.2f}")
+    try:
+        clock = client.get_clock()
+        is_open = bool(getattr(clock, "is_open", False))
+    except Exception as e:
+        print(f"Alpaca clock warning: {e!r}")
+
+    can_submit = EXECUTE_ALPACA_TRADES and (is_open or QUEUE_WHEN_CLOSED)
+    print(
+        f"Alpaca market is_open={is_open} | queue_when_closed={QUEUE_WHEN_CLOSED} "
+        f"| budget_usd=${budget_usd:.2f} | per_pos=${per_pos_usd:.2f}"
+    )
 
     current_positions = {}
     try:
@@ -402,14 +428,24 @@ def execute_alpaca_rotation(rows: list[dict], fx_rate: float) -> tuple[list[str]
 
     for sym, qty in current_positions.items():
         if sym not in target_symbols and qty > 0:
-            if EXECUTE_ALPACA_TRADES and is_open:
+            if can_submit:
                 try:
-                    client.close_position(sym)
-                    orders_log.append(f"SELL/CLOSE {sym} ({qty:g} sh)")
+                    if is_open:
+                        client.close_position(sym)
+                        orders_log.append(f"SELL/CLOSE {sym} ({qty:g} sh)")
+                    else:
+                        sell_req = MarketOrderRequest(
+                            symbol=sym,
+                            qty=qty,
+                            side=OrderSide.SELL,
+                            time_in_force=TimeInForce.DAY,
+                        )
+                        client.submit_order(order_data=sell_req)
+                        orders_log.append(f"QUEUED SELL {qty:g} sh {sym} (at open)")
                 except Exception as e:
-                    orders_log.append(f"ERR close {sym}: {e}")
+                    orders_log.append(f"ERR sell {sym}: {e}")
             else:
-                orders_log.append(f"QUEUED CLOSE {sym} (market_open={is_open})")
+                orders_log.append(f"PLAN SELL {qty:g} sh {sym} (market_open={is_open})")
 
     for sym in target_symbols:
         if sym in current_positions and current_positions[sym] > 0:
@@ -418,7 +454,7 @@ def execute_alpaca_rotation(rows: list[dict], fx_rate: float) -> tuple[list[str]
         if per_pos_usd < MIN_ORDER_USD:
             orders_log.append(f"SKIP {sym} (${per_pos_usd:.2f} < ${MIN_ORDER_USD:.2f} min)")
             continue
-        if EXECUTE_ALPACA_TRADES and is_open:
+        if can_submit:
             try:
                 req = MarketOrderRequest(
                     symbol=sym,
@@ -427,7 +463,8 @@ def execute_alpaca_rotation(rows: list[dict], fx_rate: float) -> tuple[list[str]
                     time_in_force=TimeInForce.DAY,
                 )
                 client.submit_order(order_data=req)
-                orders_log.append(f"BUY ${per_pos_usd:.2f} {sym}")
+                tag = "BUY" if is_open else "QUEUED BUY (at open)"
+                orders_log.append(f"{tag} ${per_pos_usd:.2f} {sym}")
             except Exception as e:
                 orders_log.append(f"ERR buy {sym}: {e}")
         else:
