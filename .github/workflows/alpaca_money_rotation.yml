@@ -2,9 +2,9 @@ name: Alpaca US ETF Money Rotation Bot
 
 on:
   schedule:
-    # Run during US market session (14:45 UTC & 19:30 UTC Mon-Fri)
-    - cron: "45 14 * * 1-5"
-    - cron: "30 19 * * 1-5"
+    # 15:15 UK time Mon-Fri: 15:15 UTC (GMT, Oct-Mar) & 14:15 UTC (BST, Mar-Oct)
+    - cron: "15 15 * * 1-5"
+    - cron: "15 14 * * 1-5"
   workflow_dispatch: {}
 
 permissions:
@@ -41,6 +41,7 @@ jobs:
           ETF_ROTATION_TOP_N: ${{ vars.ETF_ROTATION_TOP_N || '4' }}
           ETF_MIN_FLOW_SCORE_ENTER: ${{ vars.ETF_MIN_FLOW_SCORE_ENTER || '0.20' }}
           ALPACA_EXECUTE_TRADES: ${{ vars.ALPACA_EXECUTE_TRADES || 'true' }}
+          ALPACA_QUEUE_WHEN_CLOSED: ${{ vars.ALPACA_QUEUE_WHEN_CLOSED || 'true' }}
         run: python alpaca_rotation_bot.py
 
       - name: Persist Alpaca rotation state
