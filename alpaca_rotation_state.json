@@ -1,0 +1,37 @@
+{
+    "updated_at": "2026-12-04T11:26:15.813478+00:00",
+    "held_etfs": [
+        "XLI",
+        "XLK",
+        "EEM",
+        "QQQ"
+    ],
+    "last_orders": [
+        "PLAN BUY $291.13 XLI (market_open=False)",
+        "PLAN BUY $291.13 XLK (market_open=False)",
+        "PLAN BUY $291.13 EEM (market_open=False)",
+        "PLAN BUY $291.13 QQQ (market_open=False)"
+    ],
+    "group_scores": {
+        "INDICES": {
+            "score": 0.01,
+            "status": "neutral"
+        },
+        "SECTORS": {
+            "score": -0.22,
+            "status": "net outflow"
+        },
+        "BONDS": {
+            "score": -0.43,
+            "status": "net outflow"
+        },
+        "COMMODITIES": {
+            "score": -0.16,
+            "status": "net outflow"
+        },
+        "FX / CRYPTO": {
+            "score": -0.27,
+            "status": "net outflow"
+        }
+    }
+}
