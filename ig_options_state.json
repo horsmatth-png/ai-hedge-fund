@@ -6,6 +6,10 @@
         "EURUSD": {
             "losses": 1,
             "locked_until": null
+        },
+        "GOLD": {
+            "losses": 1,
+            "locked_until": null
         }
     },
     "active_options": {
@@ -19,7 +23,8 @@
             "entry_premium_pts": 133.3,
             "max_risk_gbp": 59.99,
             "dealReference": "CSKUYUULSHUTYSX",
-            "opened_at": "2026-12-02T10:11:16.141517+00:00"
+            "opened_at": "2026-12-02T10:11:16.141517+00:00",
+            "tp_alert_sent": true
         },
         "USTECH": {
             "key": "USTECH",
@@ -32,18 +37,6 @@
             "max_risk_gbp": 61.17,
             "dealReference": "PUNTGLWARU8TYSX",
             "opened_at": "2026-12-03T16:56:07.237051+00:00"
-        },
-        "GOLD": {
-            "key": "GOLD",
-            "name": "Spot Gold",
-            "epic": "OP.D.GC2.3675P.IP",
-            "option_name": "Jan Gold (Feb Fut) 3675 Put",
-            "option_type": "PUT",
-            "size": 0.55,
-            "entry_premium_pts": 108.2,
-            "max_risk_gbp": 59.51,
-            "dealReference": "LUH54PU7TGQTYSB",
-            "opened_at": "2026-12-04T06:48:32.026503+00:00"
         },
         "EURUSD": {
             "key": "EURUSD",
