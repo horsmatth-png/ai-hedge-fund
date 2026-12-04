@@ -1,36 +1,36 @@
 {
-    "updated_at": "2026-12-04T11:26:15.813478+00:00",
+    "updated_at": "2026-12-04T18:33:33.048812+00:00",
     "held_etfs": [
+        "EWU",
+        "UUP",
         "XLI",
-        "XLK",
-        "EEM",
-        "QQQ"
+        "XLU"
     ],
     "last_orders": [
-        "PLAN BUY $291.13 XLI (market_open=False)",
-        "PLAN BUY $291.13 XLK (market_open=False)",
-        "PLAN BUY $291.13 EEM (market_open=False)",
-        "PLAN BUY $291.13 QQQ (market_open=False)"
+        "BUY $292.34 EWU",
+        "BUY $292.34 UUP",
+        "BUY $292.34 XLI",
+        "BUY $292.34 XLU"
     ],
     "group_scores": {
         "INDICES": {
-            "score": 0.01,
+            "score": 0.04,
             "status": "neutral"
         },
         "SECTORS": {
-            "score": -0.22,
-            "status": "net outflow"
+            "score": 0.06,
+            "status": "neutral"
         },
         "BONDS": {
-            "score": -0.43,
+            "score": -0.17,
             "status": "net outflow"
         },
         "COMMODITIES": {
-            "score": -0.16,
-            "status": "net outflow"
+            "score": -0.08,
+            "status": "neutral"
         },
         "FX / CRYPTO": {
-            "score": -0.27,
+            "score": -0.19,
             "status": "net outflow"
         }
     }
