@@ -1,5 +1,5 @@
 {
-    "updated_at": "2026-12-04T21:59:44.739733+00:00",
+    "updated_at": "2026-12-04T22:30:43.668033+00:00",
     "held_etfs": [
         "EWU",
         "UUP",
@@ -7,10 +7,10 @@
         "XLU"
     ],
     "last_orders": [
-        "QUEUED SELL 1.70708 sh XLI (at open)",
+        "ERR sell XLI: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"1.707076369\",\"held_for_orders\":\"1.707076369\",\"message\":\"insufficient qty available for order (requested: 1.707076369, available: 0)\",\"related_orders\":[\"b426a865-4adf-42c1-8205-b6582a6c397d\"],\"symbol\":\"XLI\"}",
         "HOLD EWU (6.13623 sh)",
         "HOLD UUP (9.74433 sh)",
-        "QUEUED BUY (at open) $292.21 XLP",
+        "QUEUED BUY (at open) $292.23 XLP",
         "HOLD XLU (6.58401 sh)"
     ],
     "group_scores": {
@@ -31,8 +31,8 @@
             "status": "neutral"
         },
         "FX / CRYPTO": {
-            "score": -0.15,
-            "status": "net outflow"
+            "score": -0.14,
+            "status": "neutral"
         }
     }
 }
