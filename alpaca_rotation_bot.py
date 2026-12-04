@@ -195,7 +195,7 @@ def compute_universe_flows() -> tuple[list[dict], dict[str, dict]]:
     if not history_map:
         return [], {}
 
-    spy_df = history_map.get("SPY") or next(iter(history_map.values()))
+    spy_df = history_map["SPY"] if "SPY" in history_map else next(iter(history_map.values()))
     spy_close = spy_df["Close"].astype(float).reset_index(drop=True)
 
     rows = []
