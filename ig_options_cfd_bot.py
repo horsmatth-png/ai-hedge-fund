@@ -32,6 +32,7 @@ MAX_DAILY_LOSS_GBP = float(os.getenv("IG_MAX_DAILY_LOSS_GBP", "175.0"))
 MAX_TICKER_LOSSES = int(os.getenv("IG_MAX_TICKER_LOSSES", "2"))
 TICKER_COOLDOWN_DAYS = int(os.getenv("IG_TICKER_COOLDOWN_DAYS", "7"))
 MIN_MOVE_ATR = float(os.getenv("IG_MIN_MOVE_ATR", "0.25"))
+MAX_OPTION_DRAWDOWN_PCT = float(os.getenv("IG_MAX_OPTION_DRAWDOWN_PCT", "0.50"))
 DISCORD_SCAN_HEARTBEAT = os.getenv("IG_DISCORD_SCAN_HEARTBEAT", "true").lower() in ("1", "true", "yes")
 
 # Active Groq Free-Tier Models (2026): openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b
@@ -40,6 +41,11 @@ GROQ_FREE_MODELS = [GROQ_MODEL, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qw
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
 UA = {"User-Agent": "Mozilla/5.0 (compatible; ig-weekly-options-bot/1.0)"}
+
+MONTHLY_EXPIRY_PATTERN = re.compile(
+    r"\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[-\s]?\d{2,4}\b",
+    re.IGNORECASE,
+)
 
 # Target Universe: Major Indices, Gold, Oil, and Major Currencies
 MARKETS = [
@@ -197,6 +203,7 @@ def _record_loss(state: dict, key: str, pl_gbp: float):
         if rec["losses"] >= MAX_TICKER_LOSSES:
             rec["locked_until"] = (datetime.now(timezone.utc) + timedelta(days=TICKER_COOLDOWN_DAYS)).isoformat()
         hist[key] = rec
+        state["realized_pl_today"] = round(float(state.get("realized_pl_today", 0.0)) + float(pl_gbp), 2)
 
 
 # ==============================================================================
@@ -492,7 +499,6 @@ def analyze_market_setup(mkt: dict, scan_log: list) -> dict | None:
 
 
 def _call_ai(prompt: str, max_tokens: int = 200) -> str:
-    # 1) Groq Free Tier (2026 active models: openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b)
     if GROQ_API_KEY:
         try:
             from groq import Groq
@@ -517,7 +523,6 @@ def _call_ai(prompt: str, max_tokens: int = 200) -> str:
         except Exception as e:
             print(f"Groq init warning: {type(e).__name__}")
 
-    # 2) Gemini fallback (only if Groq fails)
     if GEMINI_API_KEY:
         try:
             import google.generativeai as genai
@@ -547,7 +552,7 @@ def ai_validate_option_catalyst(setup: dict) -> tuple[bool, str]:
 
 
 # ==============================================================================
-# 4. IG CFD WEEKLY OPTION EPIC RESOLVER & LIVE EXECUTION
+# 4. IG CFD WEEKLY OPTION EPIC RESOLVER, SIZING & LIVE EXECUTION
 # ==============================================================================
 
 def connect_ig_cfd() -> IGService:
@@ -563,6 +568,33 @@ def connect_ig_cfd() -> IGService:
             else:
                 print(f"⚠️ IG account switch note: {e}")
     return ig
+
+
+def _is_strict_weekly_option(market: dict) -> bool:
+    epic = str(market.get("epic") or "").upper()
+    name = str(market.get("instrumentName") or market.get("name") or "").upper()
+    expiry = str(market.get("expiry") or "").upper().strip()
+    instr_type = str(market.get("instrumentType") or "").upper()
+    status = str(market.get("marketStatus") or "").upper()
+    combined = f"{epic} {name} {expiry}"
+
+    if status and status not in ("TRADEABLE", "EDITS_ONLY", "ON_AUCTION"):
+        return False
+
+    is_opt = ("OPT" in instr_type) or epic.startswith("OP.") or ("OPTION" in name)
+    if not is_opt:
+        return False
+
+    # Strictly reject daily, DFB, monthly, quarterly, and dated month-year contracts (e.g. DEC-26)
+    if any(w in combined for w in ("DAILY", "DFB", "MONTHLY", "QUARTERLY")):
+        return False
+    if MONTHLY_EXPIRY_PATTERN.search(combined):
+        return False
+
+    if expiry and expiry != "-" and expiry != "WEEK":
+        return False
+
+    return ("WEEK" in name) or ("WEEKLY" in name) or ("WK" in epic) or ("WEEK" in epic)
 
 
 def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
@@ -584,12 +616,7 @@ def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
         for q in (
             f"{base_q} Weekly {strike_str} {opt_type}",
             f"{base_q} Weekly {opt_type}",
-            f"{base_q} {strike_str} {opt_type}",
-            f"{base_q} {opt_type}",
             f"{base_q} Weekly",
-            base_q,
-            base_q.replace("/", ""),
-            base_q.replace("/", " "),
         ):
             if q not in expanded_queries:
                 expanded_queries.append(q)
@@ -597,21 +624,18 @@ def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
     for query in expanded_queries:
         try:
             res = ig.search_markets(query)
-            markets = res.get("markets", []) if isinstance(res, dict) else (res.to_dict("records") if hasattr(res, "to_dict") else [])
+            markets = (
+                res.get("markets", [])
+                if isinstance(res, dict)
+                else (res.to_dict("records") if hasattr(res, "to_dict") else [])
+            )
             candidates = []
             for m in markets:
+                if not _is_strict_weekly_option(m):
+                    continue
+
                 epic = str(m.get("epic", ""))
                 name = str(m.get("instrumentName", ""))
-                instr_type = str(m.get("instrumentType", ""))
-                status = str(m.get("marketStatus", ""))
-                expiry = str(m.get("expiry", ""))
-
-                if status and status not in ("TRADEABLE", "EDITS_ONLY", "ON_AUCTION"):
-                    continue
-                is_opt = ("OPT" in instr_type.upper()) or epic.startswith("OP.") or ("OPTION" in name.upper())
-                if not is_opt:
-                    continue
-
                 opt_match = (
                     (opt_type in name.upper())
                     or (f".{opt_type[0]}." in epic.upper())
@@ -620,17 +644,9 @@ def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
                 if not opt_match:
                     continue
 
-                # Strictly exclude daily options and DFB contracts so only weekly options are selected
-                name_up = name.upper()
-                epic_up = epic.upper()
-                exp_up = expiry.upper()
-                if "DAILY" in name_up or "DAILY" in epic_up or exp_up == "DFB":
-                    continue
-                if "WEEK" not in name_up and "WK" not in epic_up and "WEEK" not in epic_up:
-                    continue
-
                 nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", name.replace(",", ""))]
                 strike_diff = min([abs(n - target_strike) for n in nums], default=999999.0)
+                status = str(m.get("marketStatus") or "")
                 status_rank = 0 if status == "TRADEABLE" else 1
                 candidates.append((status_rank, strike_diff, m))
 
@@ -640,22 +656,92 @@ def resolve_weekly_option_epic(ig: IGService, setup: dict) -> dict | None:
                 return {
                     "epic": best.get("epic"),
                     "name": best.get("instrumentName"),
-                    "expiry": best.get("expiry"),
+                    "expiry": best.get("expiry") or "WEEK",
                     "target_strike": target_strike,
                 }
         except Exception as e:
-            print(f"IG option search warning ({query}): {e!r}")
+            print(f"IG weekly option search warning ({query}): {e!r}")
     return None
 
 
-def _place_ig_option_order(ig: IGService, epic: str, expiry: str, size: float, snap: dict):
+def _get_gbp_per_usd() -> float:
+    try:
+        df = yf.download("GBPUSD=X", period="5d", interval="1d", progress=False, auto_adjust=False)
+        if df is not None and not df.empty:
+            s = df["Close"].iloc[:, 0] if isinstance(df["Close"], pd.DataFrame) else df["Close"]
+            rate = float(s.dropna().iloc[-1])
+            if rate > 0.5:
+                return 1.0 / rate
+    except Exception:
+        pass
+    return 0.78
+
+
+def _extract_point_value_and_currency(details) -> tuple[float, str]:
+    inst = details.get("instrument", {}) if isinstance(details, dict) else getattr(details, "instrument", {})
+    snap = details.get("snapshot", {}) if isinstance(details, dict) else getattr(details, "snapshot", {})
+    ccy = "GBP"
+    pt_val = 10.0
+
+    if isinstance(inst, dict):
+        currencies = inst.get("currencies") or []
+        if currencies and isinstance(currencies, list) and isinstance(currencies[0], dict):
+            ccy = str(currencies[0].get("code") or "GBP").upper()
+        for k in ("valueOfOnePip", "onePipMeans", "contractSize"):
+            val = inst.get(k)
+            if val is not None:
+                m = re.findall(r"\d+(?:\.\d+)?", str(val))
+                if m and float(m[0]) > 0:
+                    pt_val = float(m[0])
+                    break
+    if isinstance(snap, dict) and snap.get("currency"):
+        ccy = str(snap.get("currency")).upper()
+
+    return pt_val, ccy
+
+
+def _compute_option_contracts(ig: IGService, epic: str, offer: float, budget_gbp: float) -> tuple[int, float]:
     """
-    Places a BUY order on an IG weekly option epic.
-    Tries MARKET open position first; if IG returns
-    `error.trading.otc.market-orders.not-supported-for-epic`, falls back to a
-    working LIMIT order at the current offer/bid price.
+    Computes whole-integer contract count for IG weekly options using real point value
+    and currency conversion so total premium exposure stays strictly within budget_gbp.
+    Returns (contracts, est_premium_gbp).
     """
-    exp_val = expiry if expiry and expiry != "-" else "DFB"
+    if offer <= 0 or budget_gbp <= 0:
+        return 0, 0.0
+
+    pt_value_ccy = 10.0
+    ccy = "GBP"
+    try:
+        details = ig.fetch_market_by_epic(epic)
+        pt_value_ccy, ccy = _extract_point_value_and_currency(details)
+    except Exception as e:
+        print(f"Market detail lookup warning ({epic}): {e!r}")
+
+    fx_to_gbp = _get_gbp_per_usd() if ccy == "USD" else 1.0
+    cost_1_contract_gbp = offer * pt_value_ccy * fx_to_gbp
+    if cost_1_contract_gbp <= 0:
+        return 0, 0.0
+
+    max_contracts = int(budget_gbp // cost_1_contract_gbp)
+    if max_contracts < 1:
+        return 0, round(cost_1_contract_gbp, 2)
+
+    contracts = min(max_contracts, 10)
+    est_premium_gbp = round(contracts * cost_1_contract_gbp, 2)
+    return contracts, est_premium_gbp
+
+
+def _place_ig_option_order(ig: IGService, epic: str, expiry: str, size: int, snap: dict):
+    """
+    Places a BUY order ONLY on a verified weekly option (expiry == 'WEEK') with whole-integer size >= 1.
+    Never defaults expiry to 'DFB'.
+    """
+    exp_val = (expiry or "").strip().upper()
+    if exp_val != "WEEK":
+        raise ValueError(f"Refused non-weekly expiry '{expiry}' on {epic} (must be 'WEEK').")
+    if not isinstance(size, int) or size < 1:
+        raise ValueError(f"Refused invalid contract size {size!r} on {epic} (must be int >= 1).")
+
     try:
         return ig.create_open_position(
             currency_code="GBP",
@@ -669,7 +755,7 @@ def _place_ig_option_order(ig: IGService, epic: str, expiry: str, size: float, s
             limit_level=None,
             order_type="MARKET",
             quote_id=None,
-            size=int(size),
+            size=size,
             stop_distance=None,
             stop_level=None,
             trailing_stop=False,
@@ -692,7 +778,7 @@ def _place_ig_option_order(ig: IGService, epic: str, expiry: str, size: float, s
             expiry=exp_val,
             level=limit_px,
             order_type="LIMIT",
-            size=int(size),
+            size=size,
             time_in_force="GOOD_TILL_CANCELLED",
             guaranteed_stop=False,
             stop_level=None,
@@ -700,60 +786,45 @@ def _place_ig_option_order(ig: IGService, epic: str, expiry: str, size: float, s
         )
 
 
-def _get_gbp_per_usd() -> float:
-    try:
-        df = yf.download("GBPUSD=X", period="5d", interval="1d", progress=False, auto_adjust=False)
-        if df is not None and not df.empty:
-            s = df["Close"].iloc[:, 0] if isinstance(df["Close"], pd.DataFrame) else df["Close"]
-            rate = float(s.dropna().iloc[-1])
-            if rate > 0.5:
-                return 1.0 / rate
-    except Exception:
-        pass
-    return 0.78
-
-
-def _compute_option_contracts(ig: IGService, epic: str, offer: float, budget_gbp: float) -> tuple[int, float]:
+def monitor_active_options(ig: IGService, state: dict):
     """
-    Computes whole-contract size for IG options (which typically have `min: 1` contract
-    and point values like $10/pt or £10/pt) so max defined premium risk stays within budget_gbp.
-    Returns (contracts, est_premium_gbp).
+    Monitors tracked weekly options and records drawdown breaches in state so
+    runaway losses are flagged and logged rather than left untracked.
     """
-    pt_value_ccy = 10.0
-    ccy = "GBP"
-    try:
-        details = ig.fetch_market_by_epic(epic)
-        inst = details.get("instrument", {}) if isinstance(details, dict) else getattr(details, "instrument", {})
-        if isinstance(inst, dict):
-            ccy = str(inst.get("currencies", [{}])[0].get("code") or "GBP").upper() if inst.get("currencies") else "GBP"
-            for k in ("contractSize", "valueOfOnePip", "onePipMeans"):
-                val = inst.get(k)
-                if val is not None:
-                    m = re.findall(r"\d+(?:\.\d+)?", str(val))
-                    if m and float(m[0]) > 0:
-                        pt_value_ccy = float(m[0])
-                        break
-    except Exception:
-        pass
-
-    fx_to_gbp = _get_gbp_per_usd() if ccy == "USD" else 1.0
-    cost_1_contract_gbp = offer * pt_value_ccy * fx_to_gbp
-    if cost_1_contract_gbp <= 0:
-        return 0, 0.0
-
-    max_contracts = int(budget_gbp // cost_1_contract_gbp)
-    if max_contracts < 1:
-        return 0, round(cost_1_contract_gbp, 2)
-
-    contracts = min(max_contracts, 10)
-    est_premium_gbp = round(contracts * cost_1_contract_gbp, 2)
-    return contracts, est_premium_gbp
+    active = state.get("active_options", {})
+    if not active:
+        return
+    for key, pos in list(active.items()):
+        epic = pos.get("epic")
+        entry_px = float(pos.get("entry_premium_pts") or 0.0)
+        max_risk = float(pos.get("max_risk_gbp") or MAX_PREMIUM_PER_TRADE_GBP)
+        if not epic or entry_px <= 0:
+            continue
+        try:
+            details = ig.fetch_market_by_epic(epic)
+            snap = details.get("snapshot", {}) if isinstance(details, dict) else getattr(details, "snapshot", {})
+            bid = float(snap.get("bid") or 0.0)
+            if bid > 0:
+                dd_pct = (entry_px - bid) / entry_px
+                if dd_pct >= MAX_OPTION_DRAWDOWN_PCT:
+                    est_loss = round(max(dd_pct, 0.0) * max_risk, 2)
+                    alert_msg = (
+                        f"⚠️ Option drawdown alert on {key} ({epic}): bid {bid} vs entry {entry_px} "
+                        f"(-{dd_pct*100:.1f}%, est. loss ~£{est_loss:.2f}). Close manually if still open."
+                    )
+                    print(alert_msg)
+                    state.setdefault("risk_alerts", {})[key] = {
+                        "alert": alert_msg,
+                        "checked_at": datetime.now(timezone.utc).isoformat(),
+                    }
+        except Exception as e:
+            print(f"Active option monitor warning ({epic}): {e!r}")
 
 
 def execute_weekly_options():
     print("==================================================")
     print(f"  🎯 IG CFD ({IG_ACC_TYPE}) — WEEKLY OPTIONS (LIVE EXECUTION)")
-    print(f"  Min Move ATR: {MIN_MOVE_ATR}x | Max Premium: £{MAX_PREMIUM_PER_TRADE_GBP:.2f}")
+    print(f"  Min Move ATR: {MIN_MOVE_ATR}x | Hard Cap: £{MAX_PREMIUM_PER_TRADE_GBP:.2f} | Weekly Only")
     print("==================================================")
 
     state = load_state()
@@ -809,6 +880,7 @@ def execute_weekly_options():
         return
 
     ig = connect_ig_cfd()
+    monitor_active_options(ig, state)
 
     placed_count = 0
     for setup in setups:
@@ -824,7 +896,7 @@ def execute_weekly_options():
             continue
 
         iv_rank = float(setup["iv"]["iv_rank"])
-        budget_gbp = MAX_PREMIUM_PER_TRADE_GBP * (0.5 if iv_rank > 65.0 else 1.0)
+        budget_gbp = min(MAX_PREMIUM_PER_TRADE_GBP, MAX_PREMIUM_PER_TRADE_GBP * (0.5 if iv_rank > 65.0 else 1.0))
 
         opt_mkt = resolve_weekly_option_epic(ig, setup)
         if not opt_mkt or not opt_mkt.get("epic"):
@@ -832,6 +904,11 @@ def execute_weekly_options():
             continue
 
         epic = opt_mkt["epic"]
+        expiry = str(opt_mkt.get("expiry") or "").strip().upper()
+        if expiry != "WEEK":
+            print(f"⛔ Rejected non-weekly expiry '{expiry}' on {epic}; skipping.")
+            continue
+
         try:
             details = ig.fetch_market_by_epic(epic)
             snap = details.get("snapshot", {}) if isinstance(details, dict) else getattr(details, "snapshot", {})
@@ -851,14 +928,17 @@ def execute_weekly_options():
                     f"exceeding budget £{budget_gbp:.2f}; skipping."
                 )
                 continue
-            if est_premium_gbp > MAX_PREMIUM_PER_TRADE_GBP * 1.1:
-                print(f"⛔ Option premium £{est_premium_gbp:.2f} exceeds £{MAX_PREMIUM_PER_TRADE_GBP:.2f} cap on {epic}; skipping.")
+            if est_premium_gbp > MAX_PREMIUM_PER_TRADE_GBP or est_premium_gbp > budget_gbp:
+                print(
+                    f"⛔ Option premium £{est_premium_gbp:.2f} exceeds £{budget_gbp:.2f} budget / "
+                    f"£{MAX_PREMIUM_PER_TRADE_GBP:.2f} hard cap on {epic}; skipping."
+                )
                 continue
 
             resp = _place_ig_option_order(
                 ig=ig,
                 epic=epic,
-                expiry=opt_mkt.get("expiry") or "-",
+                expiry=expiry,
                 size=int(size),
                 snap=snap,
             )
@@ -868,6 +948,7 @@ def execute_weekly_options():
                 "key": setup["key"],
                 "name": setup["name"],
                 "epic": epic,
+                "expiry": expiry,
                 "option_name": opt_mkt.get("name"),
                 "option_type": setup["option_type"],
                 "size": int(size),
@@ -880,7 +961,7 @@ def execute_weekly_options():
             placed_count += 1
 
             msg = (
-                f"🎯 **IG CFD Weekly Option Bought**: `{setup['name']}` **{setup['option_type']}** (`{opt_mkt.get('name')}`)\n"
+                f"🎯 **IG CFD Weekly Option Bought**: `{setup['name']}` **{setup['option_type']}** (`{opt_mkt.get('name')}` | `{expiry}`)\n"
                 f"• **Size:** `{size}` | **Ask:** `{offer}` | **Max Defined Risk:** `£{est_premium_gbp:.2f}`\n"
                 f"• **IV & Dark Pool:** IV `{setup['iv']['effective_iv']}%` (Rank `{iv_rank}/100`) | "
                 f"DPX `{setup['dark_pool']['dpx_score']}` (`{setup['dark_pool']['block_bias']}`)\n"
@@ -897,7 +978,7 @@ def execute_weekly_options():
     if placed_count == 0 and DISCORD_SCAN_HEARTBEAT:
         post_discord(
             "IG CFD Weekly Options Bot",
-            f"📡 **Weekly Options Scan ({today_str})** — `{len(setups)}` setup(s) found, `0` orders filled (filtered by AI or IG market status).",
+            f"📡 **Weekly Options Scan ({today_str})** — `{len(setups)}` setup(s) found, `0` orders filled (filtered by AI, weekly/cap guards, or IG market status).",
         )
 
     save_state(state)
