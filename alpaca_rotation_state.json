@@ -1,37 +1,36 @@
 {
-    "updated_at": "2026-12-09T00:40:56.094904+00:00",
+    "updated_at": "2026-12-09T01:19:28.649080+00:00",
     "held_etfs": [
         "UUP",
         "EWU",
-        "XLC",
-        "EFA"
+        "XLU",
+        "XLC"
     ],
     "last_orders": [
-        "QUEUED SELL 6.58401 sh XLU (at open)",
         "HOLD UUP (9.74433 sh)",
         "HOLD EWU (6.13623 sh)",
-        "HOLD XLC (5.28935 sh)",
-        "QUEUED BUY (at open) $292.73 EFA"
+        "HOLD XLU (6.58401 sh)",
+        "HOLD XLC (5.28935 sh)"
     ],
     "group_scores": {
         "INDICES": {
-            "score": 0.13,
+            "score": -0.02,
             "status": "neutral"
         },
         "SECTORS": {
-            "score": 0.02,
+            "score": 0.01,
             "status": "neutral"
         },
         "BONDS": {
-            "score": 0.08,
+            "score": 0.03,
             "status": "neutral"
         },
         "COMMODITIES": {
-            "score": -0.13,
-            "status": "neutral"
+            "score": -0.22,
+            "status": "net outflow"
         },
         "FX / CRYPTO": {
-            "score": 0.22,
+            "score": 0.17,
             "status": "net inflow"
         }
     }
