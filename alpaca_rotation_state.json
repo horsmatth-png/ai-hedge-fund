@@ -1,36 +1,38 @@
 {
-    "updated_at": "2026-12-11T07:38:01.282910+00:00",
+    "updated_at": "2026-12-12T07:03:28.179141+00:00",
     "held_etfs": [
         "UUP",
-        "EWU",
+        "XLC",
         "IEF",
-        "TLT"
+        "SHY"
     ],
     "last_orders": [
+        "QUEUED SELL 6.13623 sh EWU (at open)",
+        "QUEUED SELL 7.23371 sh TLT (at open)",
         "HOLD UUP (9.74433 sh)",
-        "HOLD EWU (6.13623 sh)",
+        "QUEUED BUY (at open) $290.43 XLC",
         "HOLD IEF (6.43531 sh)",
-        "HOLD TLT (7.23371 sh)"
+        "QUEUED BUY (at open) $290.43 SHY"
     ],
     "group_scores": {
         "INDICES": {
-            "score": -0.23,
-            "status": "net outflow"
-        },
-        "SECTORS": {
-            "score": -0.35,
-            "status": "net outflow"
-        },
-        "BONDS": {
-            "score": 0.14,
+            "score": -0.03,
             "status": "neutral"
         },
-        "COMMODITIES": {
+        "SECTORS": {
             "score": -0.27,
             "status": "net outflow"
         },
+        "BONDS": {
+            "score": 0.23,
+            "status": "net inflow"
+        },
+        "COMMODITIES": {
+            "score": -0.44,
+            "status": "net outflow"
+        },
         "FX / CRYPTO": {
-            "score": 0.42,
+            "score": 0.46,
             "status": "net inflow"
         }
     }
