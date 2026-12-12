@@ -1,5 +1,5 @@
 {
-    "updated_at": "2026-12-12T07:03:28.179141+00:00",
+    "updated_at": "2026-12-12T07:44:46.962770+00:00",
     "held_etfs": [
         "UUP",
         "XLC",
@@ -7,8 +7,8 @@
         "SHY"
     ],
     "last_orders": [
-        "QUEUED SELL 6.13623 sh EWU (at open)",
-        "QUEUED SELL 7.23371 sh TLT (at open)",
+        "ERR sell EWU: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"6.136230058\",\"held_for_orders\":\"6.136230058\",\"message\":\"insufficient qty available for order (requested: 6.136230058, available: 0)\",\"related_orders\":[\"fcc0a650-1f31-4230-a437-c14cab8ad39e\"],\"symbol\":\"EWU\"}",
+        "ERR sell TLT: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"7.233707313\",\"held_for_orders\":\"7.233707313\",\"message\":\"insufficient qty available for order (requested: 7.233707313, available: 0)\",\"related_orders\":[\"c9fbc067-1f6d-486d-b341-a4c0a6e796d2\"],\"symbol\":\"TLT\"}",
         "HOLD UUP (9.74433 sh)",
         "QUEUED BUY (at open) $290.43 XLC",
         "HOLD IEF (6.43531 sh)",
