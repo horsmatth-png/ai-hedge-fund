@@ -1,38 +1,37 @@
 {
-    "updated_at": "2026-12-12T07:44:46.962770+00:00",
+    "updated_at": "2026-12-15T11:24:18.355448+00:00",
     "held_etfs": [
         "UUP",
-        "XLC",
         "IEF",
-        "SHY"
+        "SHY",
+        "TLT"
     ],
     "last_orders": [
-        "ERR sell EWU: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"6.136230058\",\"held_for_orders\":\"6.136230058\",\"message\":\"insufficient qty available for order (requested: 6.136230058, available: 0)\",\"related_orders\":[\"fcc0a650-1f31-4230-a437-c14cab8ad39e\"],\"symbol\":\"EWU\"}",
-        "ERR sell TLT: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"7.233707313\",\"held_for_orders\":\"7.233707313\",\"message\":\"insufficient qty available for order (requested: 7.233707313, available: 0)\",\"related_orders\":[\"c9fbc067-1f6d-486d-b341-a4c0a6e796d2\"],\"symbol\":\"TLT\"}",
+        "QUEUED SELL 5.22479 sh XLC (at open)",
         "HOLD UUP (9.74433 sh)",
-        "QUEUED BUY (at open) $290.43 XLC",
         "HOLD IEF (6.43531 sh)",
-        "QUEUED BUY (at open) $290.43 SHY"
+        "HOLD SHY (7.13475 sh)",
+        "QUEUED BUY (at open) $288.63 TLT"
     ],
     "group_scores": {
         "INDICES": {
-            "score": -0.03,
-            "status": "neutral"
+            "score": -0.28,
+            "status": "net outflow"
         },
         "SECTORS": {
-            "score": -0.27,
+            "score": -0.37,
             "status": "net outflow"
         },
         "BONDS": {
-            "score": 0.23,
+            "score": 0.3,
             "status": "net inflow"
         },
         "COMMODITIES": {
-            "score": -0.44,
+            "score": -0.5,
             "status": "net outflow"
         },
         "FX / CRYPTO": {
-            "score": 0.46,
+            "score": 0.15,
             "status": "net inflow"
         }
     }
