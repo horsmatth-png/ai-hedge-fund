@@ -1,5 +1,5 @@
 {
-    "updated_at": "2026-12-15T12:00:38.968513+00:00",
+    "updated_at": "2026-12-16T06:58:04.271585+00:00",
     "held_etfs": [
         "UUP",
         "IEF",
@@ -7,11 +7,10 @@
         "TLT"
     ],
     "last_orders": [
-        "ERR sell XLC: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"5.22479124\",\"held_for_orders\":\"5.22479124\",\"message\":\"insufficient qty available for order (requested: 5.22479124, available: 0)\",\"related_orders\":[\"3ca44fff-0758-4531-99df-27692cd0b10b\"],\"symbol\":\"XLC\"}",
         "HOLD UUP (9.74433 sh)",
         "HOLD IEF (6.43531 sh)",
         "HOLD SHY (7.13475 sh)",
-        "QUEUED BUY (at open) $288.43 TLT"
+        "HOLD TLT (7.03235 sh)"
     ],
     "group_scores": {
         "INDICES": {
@@ -31,8 +30,8 @@
             "status": "net outflow"
         },
         "FX / CRYPTO": {
-            "score": 0.2,
-            "status": "net inflow"
+            "score": -0.04,
+            "status": "neutral"
         }
     }
 }
