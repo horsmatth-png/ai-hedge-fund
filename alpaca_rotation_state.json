@@ -1,5 +1,5 @@
 {
-    "updated_at": "2026-12-16T22:11:46.015622+00:00",
+    "updated_at": "2026-12-16T22:38:49.846973+00:00",
     "held_etfs": [
         "UUP",
         "SHY",
@@ -7,12 +7,12 @@
         "XLK"
     ],
     "last_orders": [
-        "QUEUED SELL 6.43531 sh IEF (at open)",
-        "QUEUED SELL 7.03235 sh TLT (at open)",
+        "ERR sell IEF: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"6.435312111\",\"held_for_orders\":\"6.435312111\",\"message\":\"insufficient qty available for order (requested: 6.435312111, available: 0)\",\"related_orders\":[\"dae8539e-c080-411e-b5ef-211b5b722ecc\"],\"symbol\":\"IEF\"}",
+        "ERR sell TLT: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"7.032352614\",\"held_for_orders\":\"7.032352614\",\"message\":\"insufficient qty available for order (requested: 7.032352614, available: 0)\",\"related_orders\":[\"da763879-49f3-409a-ab0b-25544ac943e1\"],\"symbol\":\"TLT\"}",
         "HOLD UUP (9.74433 sh)",
         "HOLD SHY (7.13475 sh)",
-        "QUEUED BUY (at open) $286.88 QQQ",
-        "QUEUED BUY (at open) $286.88 XLK"
+        "QUEUED BUY (at open) $287.06 QQQ",
+        "QUEUED BUY (at open) $287.06 XLK"
     ],
     "group_scores": {
         "INDICES": {
@@ -32,7 +32,7 @@
             "status": "net outflow"
         },
         "FX / CRYPTO": {
-            "score": 0.01,
+            "score": 0.06,
             "status": "neutral"
         }
     }
