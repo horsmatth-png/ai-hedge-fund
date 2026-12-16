@@ -1,5 +1,5 @@
 {
-    "updated_at": "2026-12-16T06:58:04.271585+00:00",
+    "updated_at": "2026-12-16T07:23:49.294359+00:00",
     "held_etfs": [
         "UUP",
         "IEF",
@@ -30,7 +30,7 @@
             "status": "net outflow"
         },
         "FX / CRYPTO": {
-            "score": -0.04,
+            "score": 0.05,
             "status": "neutral"
         }
     }
