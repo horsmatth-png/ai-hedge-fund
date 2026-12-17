@@ -1,12 +1,10 @@
 {
-    "updated_at": "2026-12-17T18:59:16.394013+00:00",
+    "updated_at": "2026-12-17T19:45:25.085242+00:00",
     "held_etfs": [
         "QQQ",
         "XLK"
     ],
     "last_orders": [
-        "SELL/CLOSE SHY (7.13475 sh)",
-        "SELL/CLOSE UUP (9.74433 sh)",
         "HOLD QQQ (0.881963 sh)",
         "HOLD XLK (3.57516 sh)"
     ],
@@ -16,19 +14,19 @@
             "status": "neutral"
         },
         "SECTORS": {
-            "score": -0.2,
+            "score": -0.19,
             "status": "net outflow"
         },
         "BONDS": {
-            "score": -0.34,
+            "score": -0.33,
             "status": "net outflow"
         },
         "COMMODITIES": {
-            "score": -0.09,
+            "score": -0.06,
             "status": "neutral"
         },
         "FX / CRYPTO": {
-            "score": -0.17,
+            "score": -0.21,
             "status": "net outflow"
         }
     }
