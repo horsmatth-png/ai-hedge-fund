@@ -1,39 +1,35 @@
 {
-    "updated_at": "2026-12-16T22:38:49.846973+00:00",
+    "updated_at": "2026-12-17T18:59:16.394013+00:00",
     "held_etfs": [
-        "UUP",
-        "SHY",
         "QQQ",
         "XLK"
     ],
     "last_orders": [
-        "ERR sell IEF: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"6.435312111\",\"held_for_orders\":\"6.435312111\",\"message\":\"insufficient qty available for order (requested: 6.435312111, available: 0)\",\"related_orders\":[\"dae8539e-c080-411e-b5ef-211b5b722ecc\"],\"symbol\":\"IEF\"}",
-        "ERR sell TLT: {\"available\":\"0\",\"code\":40310000,\"existing_qty\":\"7.032352614\",\"held_for_orders\":\"7.032352614\",\"message\":\"insufficient qty available for order (requested: 7.032352614, available: 0)\",\"related_orders\":[\"da763879-49f3-409a-ab0b-25544ac943e1\"],\"symbol\":\"TLT\"}",
-        "HOLD UUP (9.74433 sh)",
-        "HOLD SHY (7.13475 sh)",
-        "QUEUED BUY (at open) $287.06 QQQ",
-        "QUEUED BUY (at open) $287.06 XLK"
+        "SELL/CLOSE SHY (7.13475 sh)",
+        "SELL/CLOSE UUP (9.74433 sh)",
+        "HOLD QQQ (0.881963 sh)",
+        "HOLD XLK (3.57516 sh)"
     ],
     "group_scores": {
         "INDICES": {
-            "score": -0.12,
+            "score": 0.04,
             "status": "neutral"
         },
         "SECTORS": {
-            "score": -0.21,
+            "score": -0.2,
             "status": "net outflow"
         },
         "BONDS": {
-            "score": 0.23,
-            "status": "net inflow"
-        },
-        "COMMODITIES": {
-            "score": -0.31,
+            "score": -0.34,
             "status": "net outflow"
         },
-        "FX / CRYPTO": {
-            "score": 0.06,
+        "COMMODITIES": {
+            "score": -0.09,
             "status": "neutral"
+        },
+        "FX / CRYPTO": {
+            "score": -0.17,
+            "status": "net outflow"
         }
     }
 }
