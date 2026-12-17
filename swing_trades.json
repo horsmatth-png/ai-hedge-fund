@@ -20,7 +20,8 @@
             "position_gbp": 300.0,
             "buy_order_id": 58550027923,
             "stop_order_id": 58550027972,
-            "opened_at": "2026-11-24T16:00:46.778724"
+            "opened_at": "2026-11-24T16:00:46.778724",
+            "close_alert_ts": "2026-12-17T09:50:58.053755"
         },
         "HSX.L": {
             "ticker": "HSX.L",
@@ -59,7 +60,7 @@
             "buy_order_id": null,
             "stop_order_id": null,
             "opened_at": "2026-11-27T16:37:55.633267",
-            "close_alert_ts": "2026-12-17T03:03:24.358389"
+            "close_alert_ts": "2026-12-17T09:50:58.053755"
         },
         "EXPN.L": {
             "ticker": "EXPN.L",
